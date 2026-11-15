@@ -101,7 +101,11 @@ export const companySections = `    <!-- Company Info -->
           <input type="number" id="setting-lineman-commission" class="form-control" placeholder="مثال: 32">
         </div>
       </div>
-      <p style="font-size: 13px; color: var(--muted); margin-top: 10px;" data-i18n="commissions_hint">* سيتم الخصم تلقائياً من كشف الحساب البنكي عند حفظ أي تقرير يومي.</p>
+      <div class="form-group">
+        <label for="setting-opening-settlement-date" data-i18n="opening_settlement_date"></label>
+        <input type="date" id="setting-opening-settlement-date" class="form-control">
+      </div>
+      <p style="font-size: 13px; color: var(--muted); margin-top: 10px;" data-i18n="commissions_hint"></p>
       <div style="margin-top: 20px;">
         <button class="btn-submit" id="btn-save-commissions" style="width: 100%; padding: 10px;" data-i18n="save_commissions">💾 حفظ إعدادات العمولات</button>
       </div>

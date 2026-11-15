@@ -1,4 +1,14 @@
+import { renderSalesHero } from '../pages/sales/ui.js';
+
 (function initHomeDashboard() {
+  if (window.isStandaloneWindow) return;
+  const dashboard = document.getElementById('home-dashboard');
+  const dateInput = document.getElementById('home-report-date');
+  const dateStatus = document.getElementById('home-date-status');
+  let followToday = true;
+  let requestedDate = window.getLocalDateString();
+  let daySequence = 0;
+  let activityScope = '';
   const panelKeys = ['overview', 'channels', 'balances', 'activity', 'closing'];
   const tr = key => typeof t === 'function' ? t(key) : key;
   const panel = key => document.querySelector(`[data-home-panel="${key}"]`);
@@ -9,6 +19,39 @@
   const money = value => `${window.appSettings?.currency || ''}${Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
+  function openHomeSalesReport() {
+    const voucherNumber = window.__homeCloseSnapshot?.voucherNumber;
+    if (voucherNumber) window.switchTab?.('sales', { voucherNumber });
+    else if (dateInput.value === window.getLocalDateString()) window.switchTab?.('sales');
+  }
+
+  async function refreshHomeDay() {
+    if (followToday) dateInput.value = window.getLocalDateString();
+    const user = window.currentUser;
+    if (!user || (user.role !== 'manager' && !user.permissions?.sales)) return;
+    const date = dateInput.value;
+    const yearId = window.currentYearId || 1;
+    const includeExpenses = user.role === 'manager' || Boolean(user.permissions?.reports);
+    const sequence = ++daySequence;
+    dashboard.classList.add('home-date-pending');
+    dateStatus.textContent = tr('loading');
+    try {
+      const [report, expenses] = await Promise.all([
+        window.api.getReportState(date, null, yearId),
+        includeExpenses ? window.api.getExpensesByDate(date, yearId) : null
+      ]);
+      if (sequence !== daySequence) return;
+      if (!report?.sales || expenses?.success === false) throw new Error(report?.error || expenses?.error);
+      renderSalesHero({ ...report, year_id: yearId, purchases: expenses?.purchases || report.purchases }, { home: true, includeExpenses });
+      dateStatus.textContent = '';
+      dashboard.classList.remove('home-date-pending');
+    } catch (error) {
+      if (sequence !== daySequence) return;
+      dateStatus.textContent = tr('home_date_load_error');
+      console.error('Failed to load home dashboard date:', error);
+    }
+  }
+
   function renderHomeActionCenter() {
     const root = document.getElementById('home-action-items');
     if (!root) return;
@@ -17,9 +60,12 @@
     const banks = window.__homeBankSnapshot;
     if (!day || !close) { root.textContent = tr('home_action_waiting'); return; }
     const items = [];
-    if (!close.hasReport) items.push(['home_action_save_report', () => window.switchTab?.('sales')]);
-    if (close.hasReport && !close.cashMatched) items.push(['home_action_match_cash', () => window.switchTab?.('sales')]);
-    if (close.hasReport && !close.isClosed) items.push(['home_action_close_report', () => window.switchTab?.('sales')]);
+    if (!close.hasReport) {
+      const isToday = dateInput.value === window.getLocalDateString();
+      items.push([isToday ? 'home_action_save_report' : 'home_no_sales_report', isToday ? openHomeSalesReport : null]);
+    }
+    if (close.hasReport && !close.cashMatched) items.push(['home_action_match_cash', openHomeSalesReport]);
+    if (close.hasReport && !close.isClosed) items.push(['home_action_close_report', openHomeSalesReport]);
     if (banks?.hasCashVault && banks.cashVaultBal < 0) items.push(['home_action_negative_cash', () => window.switchTab?.('vault')]);
     (banks?.banks || []).filter(bank => bank.balance < 0).forEach(bank => items.push([tr('home_alert_negative_bank').replace('{name}', bank.name), () => window.switchTab?.('banks', { accountId: bank.id }), true]));
     root.replaceChildren();
@@ -29,12 +75,13 @@
       button.type = 'button';
       button.className = 'home-action-item';
       button.textContent = translated ? key : tr(key);
-      button.addEventListener('click', action);
+      if (action) button.addEventListener('click', action);
+      else button.disabled = true;
       root.appendChild(button);
     });
   }
 
-  function openHomeSheet(title, rows, { summary = false } = {}) {
+  function openHomeSheet(title, rows, { summary = false, live = false } = {}) {
     document.getElementById('home-sheet-overlay')?.remove();
     const overlay = document.createElement('div');
     overlay.id = 'home-sheet-overlay';
@@ -48,7 +95,7 @@
     heading.id = 'home-sheet-title';
     heading.textContent = title;
     const date = document.createElement('p');
-    date.textContent = window.__homeDaySnapshot?.reportDate || tr('home_selected_day');
+    date.textContent = live ? tr('liquidity_ticker_title') : window.__homeDaySnapshot?.reportDate || tr('home_selected_day');
     const content = document.createElement('div');
     content.className = 'home-sheet-rows';
     rows.forEach(([label, value, accent]) => {
@@ -108,7 +155,7 @@
       net: [tr('home_daily_net'), [[tr('home_total_sales'), money(day?.sales)], [tr('home_total_purchases'), money(day?.purchases)], [tr('home_detail_employees'), money(day?.employees)], [tr('home_detail_suppliers'), money(day?.suppliers)], [tr('home_daily_net'), money(day?.net), true]]],
       liquidity: [tr('home_available_liquidity'), [[tr('liquidity_cash_vault'), money(banks?.cashVaultBal)], ...(banks?.banks || []).map(bank => [bank.name, money(bank.balance)]), [tr('liquidity_net_total'), money((banks?.cashVaultBal || 0) + (banks?.banks || []).reduce((sum, bank) => sum + bank.balance, 0)), true]]]
     };
-    openHomeSheet(...sets[type]);
+    openHomeSheet(...sets[type], { live: type === 'liquidity' });
   }
 
   function openHomeDaySummary() {
@@ -257,7 +304,8 @@
       const status = document.createElement('strong');
       status.textContent = done ? tr('home_close_done') : tr('home_close_pending');
       row.append(name, status);
-      row.addEventListener('click', () => window.switchTab?.('sales'));
+      row.disabled = !state.hasReport && dateInput.value !== window.getLocalDateString();
+      row.addEventListener('click', openHomeSalesReport);
       root.appendChild(row);
     });
     renderHomeActionCenter();
@@ -267,11 +315,15 @@
     comparisonValues = values;
     const result = document.getElementById('home-sales-comparison');
     const selector = document.getElementById('home-compare-range');
-    if (!result || !selector || !Array.isArray(values) || values.length !== 8) return;
+    if (!result || !selector) return;
+    result.classList.remove('positive', 'negative');
+    if (!Array.isArray(values) || values.length !== 8) {
+      result.textContent = tr('home_compare_no_data');
+      return;
+    }
     const baseline = selector.value === 'average'
       ? values.slice(0, 7).reduce((sum, value) => sum + value, 0) / 7
       : values[6];
-    result.classList.remove('positive', 'negative');
     if (baseline <= 0) {
       result.textContent = tr('home_compare_no_data');
       return;
@@ -288,18 +340,22 @@
       root.textContent = tr('home_activity_unavailable');
       return;
     }
-    if (!force && Date.now() - lastActivityRefresh < 10000) return;
+    const yearId = window.currentYearId || 1;
+    const date = dateInput.value;
+    const scope = `${yearId}|${date}`;
+    if (!force && scope === activityScope && Date.now() - lastActivityRefresh < 10000) return;
     const sequence = ++activitySequence;
     root.setAttribute('aria-busy', 'true');
-    if (!root.children.length) root.textContent = tr('loading');
+    if (scope !== activityScope || !root.children.length) root.textContent = tr('loading');
+    activityScope = scope;
     try {
-      const rows = await window.api.getHomeActivity(window.currentYearId || 1);
+      const rows = await window.api.getHomeActivity(yearId, date);
       if (sequence !== activitySequence) return;
       root.removeAttribute('aria-busy');
       lastActivityRefresh = Date.now();
       root.replaceChildren();
       if (!rows.length) {
-        root.textContent = tr('home_activity_empty');
+        root.textContent = tr('home_day_activity_empty');
         return;
       }
       rows.forEach(item => {
@@ -327,7 +383,7 @@
     } catch (_) {
       if (sequence === activitySequence) {
         root.removeAttribute('aria-busy');
-        root.textContent = tr('home_activity_load_error');
+        root.textContent = tr('home_day_activity_load_error');
       }
     }
   }
@@ -349,13 +405,31 @@
     const saved = localStorage.getItem('thabit_home_compare_range');
     if (saved === 'average') document.getElementById('home-compare-range').value = saved;
   } catch (_) {}
-  window.addEventListener('focus', () => refreshHomeActivity(true));
-  window.addEventListener('stateChanged', () => refreshHomeActivity());
+  function refreshSelectedDate() {
+    refreshHomeDay();
+    requestedDate = dateInput.value;
+    refreshHomeActivity(true);
+  }
+  dateInput.addEventListener('change', () => {
+    if (!dateInput.value) {
+      dateInput.value = requestedDate;
+      return;
+    }
+    followToday = false;
+    requestedDate = dateInput.value;
+    refreshSelectedDate();
+  });
+  document.getElementById('home-date-today').addEventListener('click', () => {
+    followToday = true;
+    refreshSelectedDate();
+  });
+  window.addEventListener('stateChanged', refreshSelectedDate);
   window.addEventListener('languageChanged', () => {
     renderHomeClosing();
     renderHomeActionCenter();
     if (comparisonValues) renderHomeComparison(comparisonValues);
-    refreshHomeActivity(true);
+    refreshSelectedDate();
   });
-  window.api?.onAppDataUpdated?.(() => refreshHomeActivity(true));
+  window.api?.onAppDataUpdated?.(refreshSelectedDate);
+  refreshSelectedDate();
 })();

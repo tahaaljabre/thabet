@@ -6,15 +6,36 @@ const {
   getSupplierTransactionByVoucher
 } = require('../../main/services/suppliers.service');
 const { dbRun, dbGet, closeDatabase, waitForDatabaseReady } = require('../../main/services/database');
-const { getBankAccountsWithBalance } = require('../../main/services/banks.service');
+const { getBankAccountsWithBalance, initializeMissingCashVaults } = require('../../main/services/banks.service');
 
 describe('Suppliers Service', () => {
   beforeAll(async () => {
     await waitForDatabaseReady();
+    await initializeMissingCashVaults();
   });
 
   afterAll(async () => {
     await closeDatabase();
+  });
+
+  it('posts a discount against purchases without changing the bank and keeps archived invoices in the balance', async () => {
+    const { getAllSuppliersStatement, deleteSupplier } = require('../../main/services/suppliers.service');
+    const { archiveItem } = require('../../main/services/archive.service');
+    const supplier = await saveSupplier({ name: 'Discount Test Supplier', year_id: 1 });
+    const base = { supplier_id: supplier, year_id: 1, tx_date: '2026-08-01' };
+    const invoice = await saveSupplierTransaction({ ...base, tx_type: 'له', amount: 200 });
+    await archiveItem({ type: 'supplier_tx', id: invoice, state: true });
+    const discount = await saveSupplierTransaction({ ...base, tx_type: 'خصم', amount: 25 });
+    const purchaseLine = await dbGet(
+      `SELECT l.credit_minor FROM JournalLines l JOIN JournalEntries j ON j.id=l.entry_id
+       JOIN LedgerAccounts a ON a.id=l.account_id WHERE j.source_type='supplier' AND j.source_key=? AND a.account_code='5010'`,
+      [String(discount)]
+    );
+    expect(purchaseLine.credit_minor).toBe(2500);
+    const statement = (await getAllSuppliersStatement('2026-08-01', '2026-08-31', 1)).find(row => row.id === supplier);
+    expect(statement.closingBalance).toBe(175);
+    expect(await dbGet("SELECT id FROM BankTransactions WHERE reference_type='supplier' AND reference_id=?", [discount])).toBeFalsy();
+    await expect(deleteSupplier(supplier)).rejects.toThrow('FIN_SUPPLIER_HAS_TRANSACTIONS');
   });
 
   it('should save a new supplier', async () => {

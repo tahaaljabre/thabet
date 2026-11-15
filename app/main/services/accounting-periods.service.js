@@ -1,6 +1,6 @@
 const { dbAll, dbGet, dbRun, isYearClosed, getActiveUser, logActivity } = require('./database');
 const integrityService = require('./financial-integrity.service');
-const { withTransaction } = require('./database/transaction');
+const { runExclusive, withTransaction } = require('./database/transaction');
 
 async function ensurePeriods(yearId) {
   if (!yearId) throw new Error('FIN_YEAR_REQUIRED');
@@ -33,7 +33,11 @@ async function getPeriodAudit(periodId) {
   );
 }
 
-async function closeAccountingPeriod(yearId, month, note = '') {
+function closeAccountingPeriod(yearId, month, note = '') {
+  return runExclusive(() => closePeriod(yearId, month, note));
+}
+
+async function closePeriod(yearId, month, note) {
   const periodMonth = Number(month);
   if (!Number.isInteger(periodMonth) || periodMonth < 1 || periodMonth > 12) {
     throw new Error('FIN_PERIOD_MONTH_INVALID');
@@ -87,7 +91,9 @@ async function closeAccountingPeriod(yearId, month, note = '') {
      ) WHERE CAST(strftime('%m', date_value) AS INTEGER)=?`,
     [yearId, yearId, yearId, periodMonth]
   );
-  const periodEnd = periodDate?.period_end || `${new Date().getFullYear()}-${String(periodMonth).padStart(2, '0')}-31`;
+  const year = await dbGet('SELECT YearName FROM FinancialYears WHERE YearID = ?', [yearId]);
+  const calendarYear = /^\d{4}$/.test(year?.YearName) ? Number(year.YearName) : new Date().getFullYear();
+  const periodEnd = periodDate?.period_end || new Date(Date.UTC(calendarYear, periodMonth, 0)).toISOString().slice(0, 10);
   const integrity = await integrityService.runFinancialIntegrityCheck(yearId, {
     checkDate: periodEnd,
     triggerType: 'period_close'
@@ -132,8 +138,15 @@ async function closeAccountingPeriod(yearId, month, note = '') {
   }, { immediate: true });
 }
 
-async function reopenAccountingPeriod(yearId, month, reason) {
+function reopenAccountingPeriod(yearId, month, reason) {
+  return runExclusive(() => reopenPeriod(yearId, month, reason));
+}
+
+async function reopenPeriod(yearId, month, reason) {
   const periodMonth = Number(month);
+  if (!Number.isInteger(periodMonth) || periodMonth < 1 || periodMonth > 12) {
+    throw new Error('FIN_PERIOD_MONTH_INVALID');
+  }
   const normalizedReason = String(reason || '').trim();
   if (!normalizedReason) throw new Error('FIN_PERIOD_REOPEN_REASON_REQUIRED');
   if (await isYearClosed(yearId)) throw new Error('FIN_YEAR_CLOSED');
@@ -160,6 +173,12 @@ async function reopenAccountingPeriod(yearId, month, reason) {
       [getActiveUser(), normalizedReason, yearId, periodMonth]
     );
     if (!result.changes) throw new Error('FIN_PERIOD_ALREADY_OPEN');
+    await dbRun(
+      `UPDATE BankReconciliations SET status='review', approved_at=NULL, approved_by=NULL,
+         book_balance_minor=NULL, difference_minor=NULL
+       WHERE year_id=? AND period_month>=? AND status='approved'`,
+      [yearId, periodMonth]
+    );
     const period = await dbGet(
       'SELECT * FROM AccountingPeriods WHERE year_id = ? AND period_month = ?',
       [yearId, periodMonth]

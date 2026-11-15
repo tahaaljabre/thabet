@@ -5,6 +5,7 @@ const systemService = require('../../services/system.service');
 const cloudWorkerService = require('../../services/cloud-worker.service');
 const { requireAuth } = require('../auth.helper');
 const { db, dbAll } = require('../../services/database');
+const { saveDatabaseSnapshot } = require('../../services/database/backup');
 const { getLocalDateString } = require('../../utils/date');
 
 async function validateSQLiteFile(filePath) {
@@ -150,7 +151,6 @@ function registerBackupHandlers(mainWindow) {
 
     ipcMain.handle('backup-db', requireAuth({ role: 'manager' }, async () => {
       try {
-        const dbPath = path.join(app.getPath('userData'), 'database.sqlite');
         const today = getLocalDateString();
         const defaultPath = path.join(app.getPath('documents'), `backup_${today}.sqlite`);
         
@@ -162,7 +162,7 @@ function registerBackupHandlers(mainWindow) {
   
         if (canceled || !filePath) return { success: false, canceled: true };
   
-        fs.copyFileSync(dbPath, filePath);
+        await saveDatabaseSnapshot(filePath);
         return { success: true, filePath };
       } catch (err) {
         console.error('Backup failed:', err);

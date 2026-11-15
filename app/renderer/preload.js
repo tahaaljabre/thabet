@@ -1,13 +1,19 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
+  deleteIndependentDailyVoucher: (payload) => ipcRenderer.invoke('idr-delete-voucher', payload),
+  independentDailySettings: () => ipcRenderer.invoke('idr-settings'),
+  saveIndependentDailySettings: (payload) => ipcRenderer.invoke('idr-save-settings', payload),
+  independentDailyVoucher: (date) => ipcRenderer.invoke('idr-voucher', date),
+  saveIndependentDailyVoucher: (payload) => ipcRenderer.invoke('idr-save-voucher', payload),
+  independentDailyStatement: (start,end) => ipcRenderer.invoke('idr-statement', start,end),
   onFunctionShortcut: (callback) => {
     const listener = (_event, key) => callback(key);
     ipcRenderer.on('app-function-shortcut', listener);
     return () => ipcRenderer.removeListener('app-function-shortcut', listener);
   },
   getReportState: (dateStr, cashierName, yearId) => ipcRenderer.invoke('get-report-state', dateStr, cashierName, yearId),
-  getHomeActivity: (yearId) => ipcRenderer.invoke('get-home-activity', yearId),
+  getHomeActivity: (yearId, date) => ipcRenderer.invoke('get-home-activity', yearId, date),
   getReportByVoucherNumber: (voucherNum, yearId) => ipcRenderer.invoke('get-report-by-voucher', voucherNum, yearId),
   saveReportState: (state) => ipcRenderer.invoke('save-report-state', state),
   getAllPartners: (yearId) => ipcRenderer.invoke('get-all-partners', yearId),
@@ -23,7 +29,7 @@ contextBridge.exposeInMainWorld('api', {
   deleteDailyReport: (reportDate, cashierName, yearId) => ipcRenderer.invoke('delete-daily-report', reportDate, cashierName, yearId),
   printVoucher: () => ipcRenderer.invoke('print-voucher'),
   importLegacyData: (jsonString) => ipcRenderer.invoke('import-legacy-data', jsonString),
-  getVaultReports: (start, end, yearId) => ipcRenderer.invoke('get-vault-reports', start, end, yearId),
+  getVaultReports: (start, end, yearId, includeCashSummary) => ipcRenderer.invoke('get-vault-reports', start, end, yearId, includeCashSummary),
   closeVaultPeriod: (start, end, yearId) => ipcRenderer.invoke('close-vault-period', start, end, yearId),
   printToPDF: () => ipcRenderer.invoke('print-to-pdf'),
   printHtmlToPDF: (html, pageSize) => ipcRenderer.invoke('print-html-to-pdf', html, pageSize),
@@ -36,6 +42,7 @@ contextBridge.exposeInMainWorld('api', {
   getCloudStatus: () => ipcRenderer.invoke('get-cloud-status'),
   disconnectCloud: () => ipcRenderer.invoke('disconnect-cloud'),
   checkUsersCount: () => ipcRenderer.invoke('check-users-count'),
+  getLoginUsernames: () => ipcRenderer.invoke('get-login-usernames'),
   createUser: (username, password, role, permissions) => ipcRenderer.invoke('create-user', username, password, role, permissions),
   updateUser: (id, username, password, permissions) => ipcRenderer.invoke('update-user', id, username, password, permissions),
   loginUser: (username, password) => ipcRenderer.invoke('login-user', username, password),
@@ -118,7 +125,7 @@ contextBridge.exposeInMainWorld('api', {
   getClosingPartners: (yearId) => ipcRenderer.invoke('get-closing-partners', yearId),
   getFinancialYears: () => ipcRenderer.invoke('get-financial-years'),
   createFinancialYear: (name) => ipcRenderer.invoke('create-financial-year', name),
-  closeFinancialYear: (yearId, newYearName) => ipcRenderer.invoke('close-financial-year', yearId, newYearName),
+  closeFinancialYear: (yearId, newYearName, partners) => ipcRenderer.invoke('close-financial-year', yearId, newYearName, partners),
   getGeneralVouchers: (yearId) => ipcRenderer.invoke('get-general-vouchers', yearId),
   saveGeneralVoucher: (voucher) => ipcRenderer.invoke('save-general-voucher', voucher),
   updateGeneralVoucher: (voucher) => ipcRenderer.invoke('update-general-voucher', voucher),

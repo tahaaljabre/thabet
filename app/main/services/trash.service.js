@@ -11,6 +11,11 @@ async function restoreFinancialVoucher(item, payload) {
   const rows = [payload.primary, ...(payload.related || [])].map(entry => entry.row);
   if (payload.primary.table === 'daily_reports') {
     const row = rows[0];
+    const current = await dbGet(
+      'SELECT is_voided FROM daily_reports WHERE report_date = ? AND cashier_name = ? AND year_id = ?',
+      [row.report_date, row.cashier_name, row.year_id]
+    );
+    if (current && !current.is_voided) throw new Error('ERR_RECORD_ALREADY_EXISTS');
     const { saveReportState } = require('./reports/mutations');
     await saveReportState({
       reportDate: row.report_date,
@@ -24,9 +29,17 @@ async function restoreFinancialVoucher(item, payload) {
         lineman: row.lineman,
         krungsri: row.krungsri
       },
-      cashierActual: row.cashier_actual
+      cashierActual: row.cashier_actual,
+      channelSales: Object.fromEntries((payload.related || [])
+        .filter(entry => entry.table === 'DailyReportChannelSales')
+        .map(({ row: channel }) => [channel.channel_key, channel.amount]))
     });
   } else {
+    const current = await dbGet(
+      'SELECT 1 AS found FROM expenses WHERE report_date = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0 LIMIT 1',
+      [rows[0].report_date, rows[0].year_id]
+    );
+    if (current) throw new Error('ERR_RECORD_ALREADY_EXISTS');
     const { saveExpensesReport } = require('./expenses.service');
     await saveExpensesReport({
       reportDate: rows[0].report_date,
@@ -77,7 +90,11 @@ async function restoreTrashItem(id) {
   if (await isYearClosed(item.year_id)) throw new Error('لا يمكن الاستعادة إلى سنة مالية مغلقة');
   const payload = JSON.parse(item.payload);
   if (payload.primary.table === 'daily_reports' || payload.primary.table === 'expenses') {
-    return restoreFinancialVoucher(item, payload);
+    return withTransaction(async () => {
+      const pending = await dbGet('SELECT id FROM TrashItems WHERE id = ?', [id]);
+      if (!pending) return { success: true };
+      return restoreFinancialVoucher(item, payload);
+    }, { immediate: true });
   }
   try {
     return await withTransaction(async () => {

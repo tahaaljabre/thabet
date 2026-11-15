@@ -8,7 +8,9 @@ async function exportDashboardExcel() {
     ['المبيعات', 'إجمالي المبيعات', s.totalSales],
     ['المصروفات المدفوعة', 'إجمالي المصروفات المدفوعة من الصندوق والبنوك', s.totalCashExpenses],
     ['الرقابة النقدية', 'العجز المالي', s.totalFinancialDeficit],
-    ['المصروفات المدفوعة', 'إجمالي عمولات التطبيقات', s.totalAppCommissions],
+    ...(s.totalAppCommissions > 0
+      ? [['المصروفات المدفوعة', 'إجمالي عمولات التطبيقات', s.totalAppCommissions]]
+      : []),
     ['الالتزامات', 'إجمالي ديون الموردين', s.totalSupplierDebts],
     ['التدفقات النقدية', 'مبالغ مسددة للموردين', s.totalSupplierPayments],
     ['التدفقات النقدية', 'مبالغ مدفوعة للموظفين', s.totalSalaries],

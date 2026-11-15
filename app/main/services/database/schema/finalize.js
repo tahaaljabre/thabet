@@ -4,8 +4,6 @@ function finalizeSchema(db) {
       db.run('CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses(category, year_id)');
       db.run('CREATE INDEX IF NOT EXISTS idx_employee_tx_date ON employee_transactions(tx_date, year_id)');
       db.run('CREATE INDEX IF NOT EXISTS idx_supplier_tx_date ON supplier_transactions(tx_date, year_id)');
-      db.run('CREATE INDEX IF NOT EXISTS idx_supplier_tx_voucher_no ON supplier_transactions(voucher_no)');
-      db.run('CREATE INDEX IF NOT EXISTS idx_daily_reports_date ON daily_reports(report_date, year_id)');
       db.run('CREATE INDEX IF NOT EXISTS idx_vouchers_date ON CashGeneralVouchers(voucher_date, year_id)');
       db.run('CREATE INDEX IF NOT EXISTS idx_bank_tx_date ON BankTransactions(tx_date, year_id)');
       db.run('CREATE INDEX IF NOT EXISTS idx_bank_tx_year_date ON BankTransactions(year_id, tx_date DESC, id DESC)');
@@ -13,10 +11,8 @@ function finalizeSchema(db) {
       db.run('CREATE INDEX IF NOT EXISTS idx_employee_tx_employee_year_date ON employee_transactions(employee_id, year_id, tx_date)');
       db.run('CREATE INDEX IF NOT EXISTS idx_supplier_tx_supplier_year_date ON supplier_transactions(supplier_id, year_id, tx_date)');
       db.run('CREATE INDEX IF NOT EXISTS idx_salary_history_employee_date ON employee_salary_history(employee_id, effective_date DESC)');
-      db.run('CREATE INDEX IF NOT EXISTS idx_daily_reports_year_date ON daily_reports(year_id, report_date)');
       db.run('CREATE INDEX IF NOT EXISTS idx_expenses_year_date ON expenses(year_id, report_date)');
       db.run('CREATE INDEX IF NOT EXISTS idx_vouchers_year_date ON CashGeneralVouchers(year_id, voucher_date)');
-      db.run('CREATE INDEX IF NOT EXISTS idx_daily_reports_voucher_num ON daily_reports(voucher_number)');
       db.run('CREATE INDEX IF NOT EXISTS idx_employees_year_archived ON employees(year_id, is_archived, id)');
       db.run('CREATE INDEX IF NOT EXISTS idx_suppliers_year_archived ON suppliers(year_id, is_archived, id)');
       db.run('CREATE INDEX IF NOT EXISTS idx_bank_accounts_year_vault ON BankAccounts(year_id, is_cash_vault)');

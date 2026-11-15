@@ -1,22 +1,31 @@
 import { showToast } from '../core/notifications.js';
 import * as ipc from '../core/ipc.js';
-import { navigateTo } from '../core/router.js';
 import { setState } from '../core/state.js';
 import { hasPermission, hasRole } from '../core/auth.js';
 
 let activeYearId = null;
 let financialYears = [];
-let currentUser = null;
 let isFirstRun = false;
+let loginBusy = false;
+let loginReady = false;
 
 export async function initializeLogin() {
   const loginButton = document.getElementById('btn-login-action');
   if (loginButton) loginButton.addEventListener('click', performLogin);
+  document.getElementById('btn-login-retry')?.addEventListener('click', checkInitialLogin);
   setupLoginKeyboard();
   await checkInitialLogin();
 }
 
 async function checkInitialLogin() {
+  const loginModal = document.getElementById('login-modal');
+  const loginButton = document.getElementById('btn-login-action');
+  const retryButton = document.getElementById('btn-login-retry');
+  const error = document.getElementById('login-error');
+  loginReady = false;
+  if (loginButton) loginButton.disabled = true;
+  if (retryButton) retryButton.hidden = true;
+  if (error) error.hidden = true;
   try {
     let standaloneSession = null;
     if (window.isStandaloneWindow && window.api && typeof window.api.getSessionContext === 'function') {
@@ -38,7 +47,6 @@ async function checkInitialLogin() {
       window.financialYears = financialYears;
 
       const user = standaloneSession.user;
-      currentUser = user;
       window.currentUser = user;
       setState('currentUser', user);
 
@@ -78,21 +86,34 @@ async function checkInitialLogin() {
       return;
     }
 
-    const [years, usersCount] = await Promise.all([
+    if (!loginModal) return;
+    const [years, usernames] = await Promise.all([
       ipc.getFinancialYears(),
-      ipc.checkUsersCount()
+      ipc.getLoginUsernames()
     ]);
-    financialYears = years || []; window.financialYears = financialYears;
+    if (!Array.isArray(years) || years.length === 0 || !Array.isArray(usernames)) {
+      throw new Error('Login data is unavailable');
+    }
+    financialYears = years;
+    window.financialYears = financialYears;
     populateLoginYears(financialYears);
-
-    isFirstRun = Number(usersCount?.count || 0) === 0;
+    const select = document.getElementById('login-user-select');
+    const preferred = select.value;
+    select.replaceChildren(...usernames.map(username => new Option(username, username)));
+    if (usernames.includes(preferred)) select.value = preferred;
+    isFirstRun = usernames.length === 0;
     updateLoginMode();
-    
-    // We start by showing the login modal
-    const loginModal = document.getElementById('login-modal');
-    if (loginModal) loginModal.style.display = 'flex';
+    loginModal.style.display = 'flex';
+    loginReady = true;
+    loginButton.disabled = false;
+    document.getElementById(isFirstRun ? 'login-username' : 'login-password')?.focus();
   } catch (err) {
     console.error("Failed to load initial data", err);
+    if (error) {
+      error.textContent = t('login_load_failed');
+      error.hidden = false;
+    }
+    if (retryButton) retryButton.hidden = false;
   }
 }
 
@@ -100,7 +121,13 @@ function updateLoginMode() {
   const title = document.getElementById('login-title');
   const description = document.getElementById('login-desc');
   const button = document.getElementById('btn-login-action');
+  const select = document.getElementById('login-user-select');
+  const input = document.getElementById('login-username');
+  const label = document.getElementById('login-user-label');
 
+  if (select) select.hidden = select.disabled = isFirstRun;
+  if (input) input.hidden = input.disabled = !isFirstRun;
+  if (label) label.htmlFor = isFirstRun ? 'login-username' : 'login-user-select';
   if (title) title.textContent = t(isFirstRun ? 'first_run_manager_title' : 'login_title');
   if (description) description.textContent = isFirstRun ? t('first_run_manager_description') : '';
   if (button) button.textContent = t(isFirstRun ? 'create_manager_button' : 'login_button');
@@ -127,17 +154,24 @@ function populateLoginYears(years) {
 }
 
 async function performLogin() {
-  const usernameInput = document.getElementById('login-username').value.trim();
-  const passwordInput = document.getElementById('login-password').value.trim();
+  if (!loginReady || loginBusy) return;
+  const usernameInput = document.getElementById(isFirstRun ? 'login-username' : 'login-user-select').value;
+  const username = isFirstRun ? usernameInput.trim() : usernameInput;
+  const passwordField = document.getElementById('login-password');
+  const passwordInput = isFirstRun ? passwordField.value.trim() : passwordField.value;
   const selectedYearId = parseInt(document.getElementById('login-year-select').value);
   
-  if (!usernameInput || !passwordInput) {
+  if (!username || !passwordInput) {
     return showToast(t('login_fields_required'), 'error');
   }
-  
+  const yr = financialYears.find(y => Number(y.YearID || y.year_id || y.Id || y.id) === selectedYearId);
+  if (!yr) return showToast(t('login_select_year'), 'error');
+  const button = document.getElementById('btn-login-action');
+  loginBusy = true;
+  button.disabled = true;
   try {
     if (isFirstRun) {
-      const createResult = await ipc.createUser(usernameInput, passwordInput, 'manager', {
+      const createResult = await ipc.createUser(username, passwordInput, 'manager', {
         sales: true,
         employees: true,
         suppliers: true,
@@ -146,24 +180,34 @@ async function performLogin() {
       });
 
       if (!createResult || createResult.success === false) {
+        await checkInitialLogin();
         return showToast(createResult?.error || t('manager_create_failed'), 'error');
       }
 
       isFirstRun = false;
+      document.getElementById('login-user-select').replaceChildren(new Option(username, username));
+      document.getElementById('login-username').value = '';
       updateLoginMode();
       showToast(t('manager_create_success'), 'success');
     }
 
-    const res = await ipc.loginUser(usernameInput, passwordInput);
+    const res = await ipc.loginUser(username, passwordInput);
     
     if (res && res.success && res.user) {
       const user = res.user;
-      currentUser = user;
+      const yearName = yr.YearName || yr.year_name || '';
+      if (window.api?.setSessionContext) {
+        const context = await window.api.setSessionContext({ yearId: selectedYearId, yearName });
+        if (context?.success === false) throw new Error(context.error);
+      }
+      try { localStorage.removeItem('thabit_vip_session_locked'); } catch (_) {}
+      document.getElementById('vip-lock-overlay')?.remove();
       window.currentUser = user; // Expose to modules
       setState('currentUser', user);
       
       activeYearId = selectedYearId;
       window.currentYearId = activeYearId; // Global mapping for modules
+      window.currentYearName = yearName;
       // Keep the shared store in sync as newer page modules read the active
       // financial year from it instead of the window global.
       setState('currentFiscalYear', activeYearId);
@@ -171,18 +215,7 @@ async function performLogin() {
         detail: { currentUser: user, currentFiscalYear: activeYearId }
       }));
       
-      const yr = financialYears.find(y => (y.YearID || y.year_id || y.Id || y.id) == activeYearId);
-      window.currentYearName = yr ? (yr.YearName || yr.year_name) : '';
-
-      if (window.api && typeof window.api.setSessionContext === 'function') {
-        await window.api.setSessionContext({
-          user,
-          yearId: activeYearId,
-          yearName: window.currentYearName
-        });
-      }
-      
-      const appSettings = await ipc.getAppSettings();
+      const appSettings = window.appSettings || {};
       document.getElementById('header-company-name').textContent = appSettings.companyName || t('default_company_name');
       document.getElementById('header-branch-name').textContent = appSettings.branchName || '';
       
@@ -193,6 +226,7 @@ async function performLogin() {
       }
       
       document.getElementById('login-modal').style.display = 'none';
+      passwordField.value = '';
       document.getElementById('current-user-info').style.display = 'flex';
       if (typeof window.updateRoyalHeaderGreeting === 'function') {
         window.updateRoyalHeaderGreeting();
@@ -251,11 +285,15 @@ async function performLogin() {
       }
       
     } else {
-      showToast(res?.error || t('login_invalid'), 'error');
+      showToast(t('login_invalid'), 'error');
+      passwordField.select();
     }
   } catch (error) {
     showToast(t('login_error'), 'error');
     console.error(error);
+  } finally {
+    loginBusy = false;
+    button.disabled = !loginReady;
   }
 }
 
@@ -265,14 +303,14 @@ function setupLoginKeyboard() {
   const loginBtn = document.getElementById('btn-login-action');
   
   if (loginUser && loginPass && loginBtn) {
-    loginUser.addEventListener('keypress', (e) => {
+    loginUser.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         loginPass.focus();
       }
     });
   
-    loginPass.addEventListener('keypress', (e) => {
+    loginPass.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
         loginBtn.click();

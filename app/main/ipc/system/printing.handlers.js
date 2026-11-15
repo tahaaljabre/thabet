@@ -58,7 +58,10 @@ function registerPrintingHandlers(mainWindow) {
       let printWin = null;
       let tempHtmlPath = null;
       try {
-        printWin = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: false } });
+        printWin = new BrowserWindow({
+          show: false,
+          webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, javascript: false }
+        });
         let fullHtml = '';
         if (htmlString.trim().startsWith('<html') || htmlString.trim().startsWith('<!DOCTYPE')) {
           fullHtml = htmlString;

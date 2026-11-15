@@ -1,12 +1,30 @@
-const { dbGet, dbAll, dbRun, isYearClosed, assertAccountingDateOpen, logActivity, getActiveUser } = require('../database');
+const { dbGet, dbAll, dbRun, assertAccountingDateOpen, logActivity, getActiveUser } = require('../database');
 const { getNextVoucherNumber } = require('../voucher-sequence.service');
 const accounting = require('../accounting.service');
 const { normalizeVatSettings, splitInclusiveVat } = require('../vat.service');
 const { moveToTrash } = require('../trash.service');
 const { withTransaction } = require('../database/transaction');
+const { isOpeningSettlement } = require('../opening-settlement');
 
 function salesSourceKey(reportDate, cashierName) {
   return `${reportDate}|${cashierName}`;
+}
+
+async function voidReportCommissions(report, yearId, reason) {
+  const commissions = await dbAll(
+    `SELECT id FROM BankTransactions WHERE year_id = ? AND tx_date = ?
+       AND reference_type = 'commission' AND COALESCE(is_voided, 0) = 0
+       AND (reference_id = ? OR (reference_id IS NULL AND created_by = ?))`,
+    [yearId, report.report_date, report.voucher_number, report.cashier_name]
+  );
+  for (const { id } of commissions) {
+    await accounting.reverseSourceEntries(yearId, 'bank', id, report.report_date, reason);
+    await dbRun(
+      `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
+       voided_by = ?, void_reason = ? WHERE id = ?`,
+      [getActiveUser(), reason, id]
+    );
+  }
 }
 
 async function deleteDailyReport(reportDate, cashierName, yearId) {
@@ -18,6 +36,11 @@ async function deleteDailyReport(reportDate, cashierName, yearId) {
       [reportDate, cashierName, yearId]
     );
     if (!activeReport) return { success: true, alreadyDeleted: true };
+    if (activeReport.is_closed) throw new Error('FIN_ACCOUNTING_PERIOD_CLOSED');
+    const channels = await dbAll(
+      'SELECT * FROM DailyReportChannelSales WHERE report_date = ? AND cashier_name = ? AND year_id = ?',
+      [reportDate, cashierName, yearId]
+    );
     await accounting.reverseSourceEntries(
       yearId,
       'sales',
@@ -41,19 +64,14 @@ async function deleteDailyReport(reportDate, cashierName, yearId) {
       'daily_reports',
       cancelledReport,
       `سند مبيعات #${cancelledReport?.voucher_number || '—'} - ${reportDate}`,
-      yearId
+      yearId,
+      channels.map(row => ({ table: 'DailyReportChannelSales', row }))
     );
     await dbRun(
       'DELETE FROM DailyReportChannelSales WHERE report_date = ? AND cashier_name = ? AND year_id = ?',
       [reportDate, cashierName, yearId]
     );
-    await dbRun(
-      `UPDATE BankTransactions
-       SET is_voided = 1, voided_at = CURRENT_TIMESTAMP, voided_by = ?, void_reason = ?
-       WHERE tx_date = ? AND reference_type = 'commission'
-         AND (year_id = ? OR year_id IS NULL) AND created_by = ? AND COALESCE(is_voided, 0) = 0`,
-      [getActiveUser(), `إلغاء عمولة مرتبطة بمبيعات ${reportDate}`, reportDate, yearId, cashierName]
-    );
+    await voidReportCommissions(activeReport, yearId, `إلغاء عمولة مرتبطة بمبيعات ${reportDate}`);
     await logActivity('CANCEL', 'daily_reports', null, `إلغاء تقرير مبيعات يوم: ${reportDate} للكاشير ${cashierName}`, null, yearId);
     return { success: true };
   }, { immediate: true });
@@ -61,13 +79,15 @@ async function deleteDailyReport(reportDate, cashierName, yearId) {
 
 async function saveReportState(state) {
   const yearId = state.year_id || state.yearId || 1;
-  await assertAccountingDateOpen(yearId, state.reportDate);
   const cashierName = state.cashierName || 'الدور الأول';
   const cashierUser = state.cashierUser || 'الموظف المسؤول';
 
   return withTransaction(async () => {
+    await assertAccountingDateOpen(yearId, state.reportDate);
     const existingReport = await dbGet('SELECT * FROM daily_reports WHERE report_date = ? AND cashier_name = ? AND year_id = ?', [state.reportDate, cashierName, yearId]);
     
+    if (existingReport?.is_closed) throw new Error('FIN_ACCOUNTING_PERIOD_CLOSED');
+
     let voucherNum = null;
     if (existingReport && existingReport.voucher_number) {
         voucherNum = existingReport.voucher_number;
@@ -95,8 +115,22 @@ async function saveReportState(state) {
 
     const settingsRow = await dbGet("SELECT value FROM settings WHERE key = 'app_settings'");
     const appSettings = settingsRow ? JSON.parse(settingsRow.value) : {};
+    const savedChannels = await dbAll(
+      'SELECT channel_key, amount FROM DailyReportChannelSales WHERE report_date = ? AND cashier_name = ? AND year_id = ?',
+      [state.reportDate, cashierName, yearId]
+    );
+    const channelSales = {
+      ...Object.fromEntries(savedChannels.map(row => [row.channel_key, row.amount])),
+      ...state.channelSales
+    };
+    for (const key of ['cash', 'cash_sales', 'kbank', 'grab', 'lineman', 'krungsri']) delete channelSales[key];
+    const allSales = {
+      ...channelSales,
+      cash_sales: salesData.cash, kbank: salesData.kbank, grab: salesData.grab,
+      lineman: salesData.lineman, krungsri: salesData.krungsri
+    };
     const vatSettings = normalizeVatSettings(appSettings);
-    const grossSalesMinor = Object.values(salesData)
+    const grossSalesMinor = Object.values(allSales)
       .reduce((sum, value) => sum + accounting.toMinor(value || 0), 0);
     const vatSplit = splitInclusiveVat(grossSalesMinor, vatSettings);
     const vatRateBasisPoints = Math.round(vatSplit.rate * 100);
@@ -109,59 +143,18 @@ async function saveReportState(state) {
       [state.reportDate, cashierName, cashierUser, salesData.cash || 0, salesData.kbank || 0, salesData.grab || 0, salesData.lineman || 0, salesData.krungsri || 0, actualCash || 0, yearId, voucherNum, vatRateBasisPoints, vatSplit.vatMinor, vatSplit.netMinor]);
     }
 
-    await dbRun(
-      'DELETE FROM DailyReportChannelSales WHERE report_date = ? AND cashier_name = ? AND year_id = ?',
-      [state.reportDate, cashierName, yearId]
-    );
-    const channelSales = state.channelSales && typeof state.channelSales === 'object' ? state.channelSales : {};
     for (const [channelKey, rawAmount] of Object.entries(channelSales)) {
-      const amount = parseFloat(rawAmount) || 0;
+      const amount = accounting.toMinor(rawAmount || 0) / 100;
       await dbRun(
-        'INSERT INTO DailyReportChannelSales (report_date, cashier_name, year_id, channel_key, amount) VALUES (?, ?, ?, ?, ?)',
+        `INSERT INTO DailyReportChannelSales (report_date, cashier_name, year_id, channel_key, amount)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (report_date, cashier_name, year_id, channel_key) DO UPDATE SET amount = excluded.amount`,
         [state.reportDate, cashierName, yearId, channelKey, amount]
       );
     }
 
-    await dbRun(
-      `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
-       voided_by = ?, void_reason = ?
-       WHERE tx_date = ? AND reference_type = 'commission'
-         AND (year_id = ? OR year_id IS NULL) AND created_by = ? AND COALESCE(is_voided, 0) = 0`,
-      [getActiveUser(), 'استبدال عمولة بعد تعديل المبيعات', state.reportDate, yearId, cashierName]
-    );
-
-    try {
-      const grabCommissionRate = parseFloat(appSettings.grabCommission) || 0;
-      const linemanCommissionRate = parseFloat(appSettings.linemanCommission) || 0;
-      
-      const grabSales = parseFloat(salesData.grab) || 0;
-      const linemanSales = parseFloat(salesData.lineman) || 0;
-      
-      const mappings = await dbAll("SELECT * FROM BankSalesMapping WHERE year_id = ?", [yearId]);
-      
-      if (grabSales > 0 && grabCommissionRate > 0) {
-          const grabCommAmt = grabSales * (grabCommissionRate / 100);
-          const mapping = mappings.find(m => m.channel_name === 'grab');
-          if (mapping && mapping.bank_account_id) {
-              await dbRun(
-                'INSERT INTO BankTransactions (tx_date, tx_type, from_account_id, to_account_id, amount, description, created_by, year_id, reference_type, reference_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [state.reportDate, 'Withdrawal', mapping.bank_account_id, null, grabCommAmt, `عمولة مبيعات GrabFood (${grabCommissionRate}%)`, cashierName, yearId, 'commission', null]
-              );
-          }
-      }
-      
-      if (linemanSales > 0 && linemanCommissionRate > 0) {
-          const linemanCommAmt = linemanSales * (linemanCommissionRate / 100);
-          const mapping = mappings.find(m => m.channel_name === 'lineman');
-          if (mapping && mapping.bank_account_id) {
-              await dbRun(
-                'INSERT INTO BankTransactions (tx_date, tx_type, from_account_id, to_account_id, amount, description, created_by, year_id, reference_type, reference_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [state.reportDate, 'Withdrawal', mapping.bank_account_id, null, linemanCommAmt, `عمولة مبيعات LineMan (${linemanCommissionRate}%)`, cashierName, yearId, 'commission', null]
-              );
-          }
-      }
-    } catch(e) {
-      console.error('Failed to process commissions:', e);
+    if (existingReport) {
+      await voidReportCommissions(existingReport, yearId, 'استبدال عمولة بعد تعديل المبيعات');
     }
 
     const revenueAccount = await accounting.getAccountByCode(yearId, '4010');
@@ -175,14 +168,15 @@ async function saveReportState(state) {
       [yearId]
     );
     const debitLines = [];
-    for (const [channel, rawAmount] of Object.entries(salesData)) {
+    const exempt = isOpeningSettlement(appSettings, yearId, state.reportDate);
+    for (const [channel, rawAmount] of Object.entries(allSales)) {
       const amountMinor = accounting.toMinor(rawAmount || 0);
       if (amountMinor <= 0) continue;
       const mapping = salesMappings.find(item => item.channel_name === channel);
       let debitAccount = undepositedAccount;
       const bank = mapping
         ? await dbGet('SELECT * FROM BankAccounts WHERE id = ? AND year_id = ?', [mapping.bank_account_id, yearId])
-        : (channel === 'cash' ? vault : null);
+        : (channel === 'cash_sales' ? vault : null);
       if (bank) {
         debitAccount = await accounting.ensureBankLedgerAccount(
           bank.id,
@@ -190,6 +184,27 @@ async function saveReportState(state) {
           bank.bank_name,
           bank.is_cash_vault
         );
+      }
+      const commission = { grab: ['GrabFood', appSettings.grabCommission], lineman: ['LineMan', appSettings.linemanCommission] };
+      const [platform, configuredRate] = commission[channel] || [];
+      const rate = Number(configuredRate) || 0;
+      const feeMinor = Math.round(amountMinor * rate / 100);
+      if (!exempt && bank && feeMinor > 0) {
+        const description = `عمولة مبيعات ${platform} (${rate}%)`;
+        const tx = await dbRun(
+          `INSERT INTO BankTransactions (tx_date, tx_type, from_account_id, amount, description,
+             created_by, year_id, reference_type, reference_id)
+           VALUES (?, 'Withdrawal', ?, ?, ?, ?, ?, 'commission', ?)`,
+          [state.reportDate, bank.id, feeMinor / 100, description, cashierName, yearId, voucherNum]
+        );
+        const expense = await accounting.getAccountByCode(yearId, '5040');
+        await accounting.postSourceEntry({
+          yearId, date: state.reportDate, description, sourceType: 'bank', sourceKey: tx.lastID,
+          lines: [
+            { accountId: expense.id, debitMinor: feeMinor, creditMinor: 0 },
+            { accountId: debitAccount.id, debitMinor: 0, creditMinor: feeMinor }
+          ]
+        });
       }
       debitLines.push({
         accountId: debitAccount.id,

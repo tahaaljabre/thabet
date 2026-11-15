@@ -1,13 +1,14 @@
-const { dbAll, dbRun } = require('./database');
-const { dbGet } = require('./database');
+const { dbAll, dbRun, dbGet, isYearClosed } = require('./database');
 const { getLocalDateString } = require('../utils/date');
 const { withTransaction } = require('./database/transaction');
 
 async function archiveItem({ type, id, state }) {
   const isArchived = state ? 1 : 0;
+  return withTransaction(async () => {
   if (type === 'employee') {
-    const employee = await dbGet('SELECT id, is_archived FROM employees WHERE id=?', [id]);
+    const employee = await dbGet('SELECT id, is_archived, year_id FROM employees WHERE id=?', [id]);
     if (!employee) throw new Error('الموظف غير موجود');
+    if (await isYearClosed(employee.year_id)) throw new Error('FIN_YEAR_CLOSED');
     if (Number(employee.is_archived || 0) === isArchived) return { changes: 0 };
 
     const today = getLocalDateString();
@@ -33,12 +34,15 @@ async function archiveItem({ type, id, state }) {
     });
     return { changes: 1 };
   } else if (type === 'supplier') {
-    return await dbRun("UPDATE suppliers SET is_archived=? WHERE id=?", [isArchived, id]);
-  } else if (type === 'employee_tx') {
-    return await dbRun("UPDATE employee_transactions SET is_archived=? WHERE id=?", [isArchived, id]);
-  } else if (type === 'supplier_tx') {
-    return await dbRun("UPDATE supplier_transactions SET is_archived=? WHERE id=?", [isArchived, id]);
+    return await dbRun("UPDATE suppliers SET is_archived=? WHERE id=? AND NOT EXISTS (SELECT 1 FROM FinancialYears y WHERE y.YearID=suppliers.year_id AND y.IsClosed=1)", [isArchived, id]);
+  } else if (type === 'employee_tx' || type === 'supplier_tx') {
+    const table = type === 'employee_tx' ? 'employee_transactions' : 'supplier_transactions';
+    const tx = await dbGet(`SELECT year_id, voided_at FROM ${table} WHERE id=?`, [id]);
+    if (!tx || tx.voided_at) throw new Error('FIN_TRANSACTION_NOT_EDITABLE');
+    if (await isYearClosed(tx.year_id)) throw new Error('FIN_YEAR_CLOSED');
+    return dbRun(`UPDATE ${table} SET is_archived=? WHERE id=?`, [isArchived, id]);
   }
+  }, { immediate: true });
 }
 
 async function getArchivedEmployees() {

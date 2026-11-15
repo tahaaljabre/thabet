@@ -5,6 +5,8 @@ const {
   deleteDailyReport
 } = require('../../main/services/reports.service');
 const { getFinancialSummary } = require('../../main/services/finance.service');
+const { getVaultReports } = require('../../main/services/vault.service');
+const { getAppSettings, saveAppSettings } = require('../../main/services/system/settings');
 const { calculateClosingFigures } = require('../../main/services/system/closing');
 const { saveExpensesReport, getExpensesByDate } = require('../../main/services/expenses.service');
 const { closeDatabase, dbRun, dbGet, waitForDatabaseReady } = require('../../main/services/database');
@@ -16,6 +18,42 @@ describe('Reports (Sales) Service', () => {
 
   afterAll(async () => {
     await closeDatabase();
+  });
+
+  it('isolates sales, channels and commissions for two cashiers on the same day', async () => {
+    const { saveCashier, deleteCashier } = require('../../main/services/dashboard.service');
+    const yearId = 990;
+    const reportDate = '2026-11-16';
+    const settings = await getAppSettings();
+    await dbRun("INSERT INTO FinancialYears (YearID, YearName, IsClosed) VALUES (?, 'Cashier Isolation', 0)", [yearId]);
+    const bank = await dbRun("INSERT INTO BankAccounts (bank_name, year_id) VALUES ('Cashier Isolation Bank', ?)", [yearId]);
+    await dbRun("INSERT INTO BankSalesMapping (channel_name, bank_account_id, year_id) VALUES ('grab', ?, ?)", [bank.lastID, yearId]);
+    const first = await saveCashier({ name: 'Isolation First', active_user: 'Operator' });
+    await saveCashier({ name: 'Isolation Second', active_user: 'Operator' });
+    await saveAppSettings({ ...settings, grabCommission: 35 });
+    try {
+      const primary = { reportDate, yearId, cashierName: 'Isolation First', sales: { grab: 100 }, channelSales: { extra: 10 } };
+      const secondary = { ...primary, cashierName: 'Isolation Second', sales: { grab: 300 }, channelSales: { extra: 30 } };
+      await saveReportState(primary);
+      await saveReportState(secondary);
+      await saveReportState({ ...primary, sales: { grab: 200 } });
+      await deleteDailyReport(reportDate, primary.cashierName, yearId);
+
+      const report = await getReportState(reportDate, secondary.cashierName, yearId);
+      expect(report.sales.grab).toBe(300);
+      expect(report.channelSales).toEqual({ extra: 30 });
+      const summary = await getFinancialSummary(reportDate, reportDate, yearId, secondary.cashierName);
+      expect(summary.totalSales).toBe(330);
+      expect(summary.totalAppCommissions).toBe(105);
+      expect((await getFinancialSummary(reportDate, reportDate, yearId, primary.cashierName)).totalSales).toBe(0);
+      await expect(saveCashier({ id: first.lastID, name: 'Renamed cashier', active_user: 'Operator' }))
+        .rejects.toThrow('FIN_CASHIER_HISTORY');
+      await expect(deleteCashier(first.lastID)).rejects.toThrow('FIN_CASHIER_HISTORY');
+      await expect(saveCashier({ id: first.lastID, name: primary.cashierName, active_user: 'New operator' }))
+        .resolves.toEqual({ success: true });
+    } finally {
+      await saveAppSettings(settings);
+    }
   });
 
   it('should save a new daily sales report', async () => {
@@ -466,6 +504,78 @@ describe('Reports (Sales) Service', () => {
 
     expect(summary.totalSales).toBeCloseTo(1500, 2);
     expect(summary.totalFinancialDeficit).toBeCloseTo(75, 2);
+  });
+
+  it('keeps saved channel sales and exempts only the selected opening settlement day', async () => {
+    const yearId = 989;
+    const openingDate = '2026-07-01';
+    const tradingDate = '2026-07-02';
+    const originalSettings = await getAppSettings();
+    await dbRun("INSERT INTO FinancialYears (YearID, YearName, IsClosed) VALUES (?, 'Settlement Test', 0)", [yearId]);
+    const account = await dbRun("INSERT INTO BankAccounts (bank_name, year_id) VALUES ('Settlement Test Bank', ?)", [yearId]);
+    await dbRun(
+      "INSERT INTO BankSalesMapping (channel_name, bank_account_id, year_id) VALUES ('grab', ?, ?)",
+      [account.lastID, yearId]
+    );
+    const report = { yearId, cashierName: 'Settlement Cashier', sales: { grab: 100 }, cashierActual: 0 };
+    await saveAppSettings({ ...originalSettings, grabCommission: 35 });
+    await saveReportState({ ...report, reportDate: openingDate, channelSales: { retired: 50 } });
+    await saveReportState({ ...report, reportDate: tradingDate });
+    expect((await getFinancialSummary(openingDate, tradingDate, yearId)).totalAppCommissions).toBe(70);
+
+    await saveAppSettings({ ...originalSettings, companyName: 'Hadramout Al Yemen Restaurant', grabCommission: 35 });
+    expect((await getFinancialSummary(openingDate, openingDate, yearId)).totalAppCommissions).toBe(35);
+    expect((await getVaultReports(openingDate, tradingDate, yearId)).commissions)
+      .toEqual([{ date: openingDate, channel: 'grab', amount: 35 }, { date: tradingDate, channel: 'grab', amount: 35 }]);
+    const savedOpeningCommission = await dbGet(
+      "SELECT is_voided FROM BankTransactions WHERE year_id = ? AND tx_date = ? AND reference_type = 'commission'",
+      [yearId, openingDate]
+    );
+    expect(savedOpeningCommission.is_voided).toBe(0);
+
+    await saveAppSettings({
+      ...originalSettings, grabCommission: 35, openingSettlementChange: { yearId, date: openingDate }
+    });
+    expect((await getFinancialSummary(openingDate, openingDate, yearId)).totalAppCommissions).toBe(35);
+    await saveAppSettings({ ...originalSettings, grabCommission: 35 });
+    await saveReportState({ ...report, reportDate: openingDate, channelSales: {} });
+
+    const vault = await getVaultReports(openingDate, tradingDate, yearId);
+    expect(vault.reports[0].channel_sales).toEqual({ retired: 50 });
+    expect(vault.commissions).toEqual([{ date: tradingDate, channel: 'grab', amount: 35 }]);
+    const summary = await getFinancialSummary(openingDate, openingDate, yearId);
+    expect(summary.totalSales).toBe(150);
+    expect(summary.totalAppCommissions).toBe(0);
+    const { restoreTrashItem } = require('../../main/services/trash.service');
+    await deleteDailyReport(openingDate, report.cashierName, yearId);
+    expect((await getFinancialSummary(openingDate, openingDate, yearId)).totalSales).toBe(0);
+    const trash = await dbGet("SELECT id FROM TrashItems WHERE year_id = ? AND entity_type = 'daily_reports'", [yearId]);
+    await restoreTrashItem(trash.id);
+    expect((await getFinancialSummary(openingDate, openingDate, yearId)).totalSales).toBe(150);
+
+    await saveReportState({ ...report, reportDate: tradingDate, sales: { grab: 200 } });
+    expect((await getFinancialSummary(tradingDate, tradingDate, yearId)).totalAppCommissions).toBe(70);
+    await dbRun(`CREATE TRIGGER reject_test_commission BEFORE INSERT ON BankTransactions
+      WHEN NEW.reference_type = 'commission' AND NEW.year_id = 989
+      BEGIN SELECT RAISE(ABORT, 'TEST_COMMISSION_FAILURE'); END`);
+    try {
+      await expect(saveReportState({ ...report, reportDate: tradingDate, sales: { grab: 300 } }))
+        .rejects.toThrow('TEST_COMMISSION_FAILURE');
+      const unchanged = await getFinancialSummary(tradingDate, tradingDate, yearId);
+      expect(unchanged.totalSales).toBe(200);
+      expect(unchanged.totalAppCommissions).toBe(70);
+    } finally {
+      await dbRun('DROP TRIGGER reject_test_commission');
+    }
+    await deleteDailyReport(tradingDate, report.cashierName, yearId);
+    expect((await getFinancialSummary(tradingDate, tradingDate, yearId)).totalAppCommissions).toBe(0);
+    const activeCommissionEntries = await dbGet(
+      `SELECT COUNT(*) AS count FROM JournalEntries j JOIN BankTransactions b ON CAST(b.id AS TEXT) = j.source_key
+       WHERE j.year_id = ? AND j.source_type = 'bank' AND j.reversed_by_entry_id IS NULL
+         AND b.reference_type = 'commission'`,
+      [yearId]
+    );
+    expect(activeCommissionEntries.count).toBe(0);
   });
 
   it('should delete a daily report and return a valid success result', async () => {

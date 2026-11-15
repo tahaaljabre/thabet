@@ -85,9 +85,10 @@ function activeWindowSessionCount() {
   return windowSessions.size;
 }
 
-/** Session to authorize a window: its own, otherwise the process-wide one. */
+/** IPC windows must authenticate independently. */
 function resolveWindowSession(webContentsId) {
-  return getWindowSession(webContentsId) || fallbackSession;
+  if (webContentsId === undefined || webContentsId === null) return fallbackSession;
+  return getWindowSession(webContentsId) || normalizeSession();
 }
 
 module.exports = {

@@ -14,8 +14,9 @@ const DEFAULT_STATE = {
 
 let state = {};
 
-const SECTION_TABS = ['sales', 'purchases', 'suppliers', 'employees', 'vault', 'banks', 'dashboard', 'closing'];
+const SECTION_TABS = ['independent-daily', 'sales', 'purchases', 'suppliers', 'employees', 'vault', 'banks', 'dashboard', 'closing'];
 const SECTION_I18N_KEYS = {
+  'independent-daily': 'idr_title',
   sales: 'menu_customers',
   purchases: 'menu_purchases',
   suppliers: 'menu_suppliers',
@@ -412,6 +413,10 @@ function setupMultiWindowListeners() {
   if (typeof window.api.onAppDataUpdated === 'function') {
     window.api.onAppDataUpdated(async (info) => {
       if (!info) return;
+      if (['sales', 'purchases'].includes(info.type) && Number(info.yearId) === Number(window.currentYearId)) {
+        if (!window.isStandaloneWindow) void refreshLiquidityTicker();
+        else if (standaloneSection === 'banks') void window.loadBanksData?.();
+      }
       if (info.type === 'ui-preferences') {
         const nextLang = info.language === 'en' ? 'en' : 'ar';
         const isLightMode = info.isLightMode === true;
@@ -449,6 +454,10 @@ function setupMultiWindowListeners() {
         applyVipSessionLockState(Boolean(info.locked));
       } else if (info.type === 'audio-fx-sync') {
         applyLuxuryAudioMuteState(Boolean(info.muted));
+      } else if (info.type === 'delivery-commissions') {
+        if (standaloneSection === 'dashboard') void window.loadDashboardData?.();
+        if (standaloneSection === 'vault') void window.fetchVaultReports?.();
+        if (standaloneSection === 'banks') void window.loadBanksData?.();
       } else if (info.type === 'company-info') {
         try {
           const latest = await window.api.getAppSettings();
@@ -2347,6 +2356,7 @@ function refreshLuxuryDatePresetsLabels() {
 
 // 4. VIP Quick Session Lock Screen (Ctrl+L)
 function applyVipSessionLockState(locked) {
+  if (locked && !window.currentUser) return;
   const isLocked = Boolean(locked);
   try {
     localStorage.setItem('thabit_vip_session_locked', isLocked ? '1' : '0');

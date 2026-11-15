@@ -7,6 +7,11 @@ async function checkUsersCount() {
   return { count: row.count };
 }
 
+async function getLoginUsernames() {
+  const users = await dbAll('SELECT username FROM users ORDER BY username COLLATE NOCASE, id');
+  return users.map(user => user.username);
+}
+
 async function createUser(username, password, role, permissions) {
   const pHash = hashPassword(password);
   const perms = permissions ? JSON.stringify(permissions) : '{}';
@@ -58,4 +63,4 @@ async function deleteUser(id) {
   return { success: true };
 }
 
-module.exports = { checkUsersCount, createUser, updateUser, getUsers, deleteUser };
+module.exports = { checkUsersCount, getLoginUsernames, createUser, updateUser, getUsers, deleteUser };

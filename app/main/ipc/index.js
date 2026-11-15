@@ -1,3 +1,4 @@
+const { registerIndependentDailyHandlers } = require('./independent-daily.handlers');
 const { registerExpensesHandlers } = require('./expenses.handlers');
 const { registerReportsHandlers } = require('./reports.handlers');
 const { registerEmployeesHandlers } = require('./employees.handlers');
@@ -9,7 +10,17 @@ const { registerArchiveHandlers } = require('./archive.handlers');
 const { registerSystemHandlers } = require('./system.handlers');
 const { registerExcelHandlers } = require('./excel.handlers');
 
-function registerAllHandlers(mainWindow) {
+function registerAllHandlers(mainWindow, isAppFrame) {
+  const { ipcMain } = require('electron');
+  const originalHandle = ipcMain.handle;
+  ipcMain.handle = function (channel, handler) {
+    return originalHandle.call(this, channel, (event, ...args) => {
+      if (!isAppFrame(event)) return { success: false, error: 'IPC_SENDER_NOT_ALLOWED' };
+      return handler(event, ...args);
+    });
+  };
+  try {
+  registerIndependentDailyHandlers();
   registerExpensesHandlers();
   registerReportsHandlers();
   registerEmployeesHandlers();
@@ -20,6 +31,9 @@ function registerAllHandlers(mainWindow) {
   registerArchiveHandlers();
   registerSystemHandlers(mainWindow);
   registerExcelHandlers();
+  } finally {
+    ipcMain.handle = originalHandle;
+  }
 }
 
 module.exports = {

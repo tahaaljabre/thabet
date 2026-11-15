@@ -4,9 +4,9 @@ const { getMobileSyncServerInfo } = require('../../services/mobile-sync-server.s
 const { requireAuth } = require('../auth.helper');
 
 function registerSettingsHandlers() {
-  ipcMain.handle('get-mobile-sync-info', async () => {
+  ipcMain.handle('get-mobile-sync-info', requireAuth({}, async () => {
     return getMobileSyncServerInfo();
-  });
+  }));
 
   // App Settings
   ipcMain.handle('get-app-settings', async () => {

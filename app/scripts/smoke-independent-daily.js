@@ -1,0 +1,125 @@
+// Run with: node_modules/electron/dist/electron.exe scripts/smoke-independent-daily.js
+const { app, BrowserWindow, ipcMain } = require('electron');
+const path = require('path');
+const os = require('os');
+const fs = require('fs');
+const assert = require('assert/strict');
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(),'thabit-daily-ui-'));
+app.setPath('userData',sandbox);
+let settings={items:null,revision:0};
+const vouchers=new Map();
+let sequence=0;
+const company={companyName:'Test Restaurant <safe>',address:'Test address',phone:'0123456789',taxNumber:'TAX-123',currency:'SAR',logo:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6S8YAAAAASUVORK5CYII='};
+ipcMain.handle('get-app-settings',()=>company);
+const model=require('../js/lib/independent-daily');
+for(const [channel,handler] of Object.entries({
+  'idr-settings':()=>settings,
+  'idr-save-settings':p=>(settings={items:model.items(p.items),revision:settings.revision+1}),
+  'idr-voucher':date=>vouchers.get(date)||null,
+  'idr-delete-voucher':p=>{vouchers.delete(p.date);return {date:p.date};},
+  'idr-save-voucher':p=>{const v={...p,number:p.number || ++sequence,revision:p.revision+1};vouchers.set(p.date,v);return v;},
+  'idr-statement':(start,end)=>{const rows=[...vouchers.values()].filter(v=>v.date>=start&&v.date<=end).map(v=>({...v,totals:model.calculate(v.items,v.actual)}));return {start,end,vouchers:rows,totals:model.statement(rows)};}
+}))ipcMain.handle(channel,(_e,...args)=>({success:true,data:handler(...args)}));
+ipcMain.handle('show-confirm',()=>true);
+let win;
+const js=code=>win.webContents.executeJavaScript(code,true);
+async function until(code){for(let i=0;i<200;i++){if(await js(code))return;await new Promise(r=>setTimeout(r,20));}throw new Error('UI timeout: '+code);}
+async function click(id){await js('document.getElementById('+JSON.stringify(id)+').click()');}
+app.whenReady().then(async()=>{
+  win=new BrowserWindow({show:false,width:1180,height:900,webPreferences:{preload:path.join(__dirname,'../renderer/preload.js'),contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+  const errors=[];
+  win.webContents.on('console-message',({level,message})=>{if(level==='error')errors.push(message);});
+  await win.loadFile(path.join(__dirname,'../independent-daily.html'));
+  await until('document.querySelectorAll("[data-amount]").length===7 && !document.getElementById("dr-save").disabled');
+  assert.equal(await js('document.getElementById("dr-difference-box").hidden'),true);
+  await js(`(()=>{const fields=[...document.querySelectorAll('[data-amount]')];[100,200,30,40,10,20,40].forEach((value,i)=>fields[i].value=value);fields[0].dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  assert.equal(await js('document.getElementById("dr-expected").textContent'),'230.00');
+  await js(`document.getElementById('dr-actual').value=310;document.getElementById('dr-actual').dispatchEvent(new Event('input',{bubbles:true}));`);
+  assert.equal(await js('document.getElementById("dr-difference").textContent'),'80.00');
+  await click('dr-save');await until('!document.getElementById("dr-save").disabled');
+  assert.equal(vouchers.size,1);
+  assert.equal(await js('document.querySelectorAll("#dr-voucher-list [data-saved-date]").length'),1);
+  assert.equal(await js('document.querySelector(".dr-sidebar").getBoundingClientRect().left >= document.querySelector(".dr-workspace").getBoundingClientRect().right-1'),true);
+  assert.equal(await js('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  await js('new Promise(resolve=>setTimeout(()=>resolve(true),100))');
+  fs.writeFileSync(path.join(sandbox,'workspace-desktop.png'),(await win.webContents.capturePage()).toPNG());
+  assert.equal(await js('document.getElementById("dr-number").textContent'),'000001');
+  assert.equal(await js('document.getElementById("dr-company").textContent.includes("Test Restaurant <safe>")'),true);
+  await click('dr-open');await until('!document.getElementById("dr-open").disabled');
+  assert.equal(await js('document.getElementById("dr-actual").value'),'310');
+  await click('dr-language');
+  assert.equal(await js('document.documentElement.lang'),'en');
+  assert.equal(await js('document.querySelector(".dr-sidebar").getBoundingClientRect().left >= document.querySelector(".dr-workspace").getBoundingClientRect().right-1'),true);
+  assert.equal(await js('document.getElementById("dr-status").textContent'),'Surplus');
+  assert.equal(await js('document.getElementById("dr-voucher").textContent.includes("First system")'),true);
+  await click('dr-settings');await until('document.getElementById("dr-dialog").open && !document.getElementById("dr-save-settings").disabled');
+  await js(`document.querySelector('[data-setting="0"][data-lang="en"]').value='Renamed system';document.querySelector('[data-enabled="1"]').checked=false;document.querySelector('[data-move="0"][data-delta="1"]').click();`);
+  await click('dr-save-settings');await until('!document.getElementById("dr-dialog").open');
+  assert.equal(settings.items[1].names.en,'Renamed system');
+  assert.equal(await js('document.getElementById("dr-voucher").textContent.includes("First system")'),true);
+  await click('dr-show');await until('!document.getElementById("dr-print-statement").disabled');
+  assert.equal(await js('document.getElementById("dr-statement").textContent.includes("80.00")'),true);
+  await js('window.print=()=>{};void 0');
+  await click('dr-print-statement');await until('document.getElementById("dr-preview").open && !document.getElementById("dr-confirm-print").disabled');
+  assert.equal(await js('document.getElementById("dr-preview-content").textContent.includes("Test Restaurant <safe>")'),true);
+  assert.equal(await js('document.querySelector("#dr-preview-content .dr-company img").getAttribute("src").startsWith("data:image/png")'),true);
+  await click('dr-confirm-print');await until('document.getElementById("daily-print").textContent.includes("Period statement")');
+  await until('!document.getElementById("dr-confirm-print").disabled');await click('dr-close-preview');
+  assert.equal(await js('document.querySelectorAll("#daily-print table tbody tr").length'),1);
+  await until('!document.getElementById("dr-print-voucher").disabled');
+  await click('dr-language');
+  await click('dr-print-voucher');await until('document.getElementById("dr-preview").open && !document.getElementById("dr-confirm-print").disabled');
+  assert.equal(await js('document.querySelectorAll("#dr-preview-content .dr-ledger-caption").length'),11);
+  assert.equal(await js('document.getElementById("dr-preview-content").textContent.includes(t("idr_group1"))'),false);
+  assert.equal(await js('document.getElementById("dr-preview-content").textContent.includes(t("idr_group2"))'),false);
+  await js('new Promise(resolve=>setTimeout(()=>resolve(true),100))');
+  fs.writeFileSync(path.join(sandbox,'reference-preview.png'),(await win.webContents.capturePage()).toPNG());
+  await click('dr-confirm-print');await until('document.getElementById("daily-print").textContent.includes("التقرير اليومي")');
+  await until('!document.getElementById("dr-confirm-print").disabled');await click('dr-close-preview');
+  await until('!document.getElementById("dr-print-voucher").disabled');
+  const pdf=await win.webContents.printToPDF({printBackground:true});
+  assert.ok(pdf.length>1000);
+  fs.writeFileSync(path.join(sandbox,'daily-print.pdf'),pdf);
+  const originalDate=[...vouchers.keys()][0];
+  const nextDate=new Date(originalDate+'T12:00:00Z');nextDate.setUTCDate(nextDate.getUTCDate()+1);
+  await js('document.getElementById("dr-date").value='+JSON.stringify(nextDate.toISOString().slice(0,10)));
+  await click('dr-open');await until('!document.getElementById("dr-open").disabled');
+  assert.equal(await js('document.querySelectorAll("[data-amount]").length'),6);
+  assert.equal(await js('document.getElementById("dr-difference-box").hidden'),true);
+  await js(`document.querySelector('[data-amount]').value=5;document.getElementById('dr-actual').value=0;document.getElementById('dr-actual').dispatchEvent(new Event('input',{bubbles:true}));`);
+  assert.equal(await js('document.getElementById("dr-difference").textContent'),'-5.00');
+  await js(`document.getElementById('dr-actual').value=5;document.getElementById('dr-actual').dispatchEvent(new Event('input',{bubbles:true}));`);
+  assert.equal(await js('document.getElementById("dr-difference").textContent'),'0.00');
+  await js(`document.getElementById('dr-actual').value='';document.getElementById('dr-actual').dispatchEvent(new Event('input',{bubbles:true}));`);
+  assert.equal(await js('document.getElementById("dr-difference-box").hidden'),true);
+  await js('document.getElementById("dr-date").value='+JSON.stringify(originalDate));
+  await click('dr-open');await until('!document.getElementById("dr-open").disabled');
+  await js('document.getElementById("dr-from").value='+JSON.stringify(originalDate)+';document.getElementById("dr-from").dispatchEvent(new Event("change"));');
+  await until('!!document.querySelector("[data-voucher-action=edit]") && !document.getElementById("dr-show").disabled');
+  await js('document.querySelector("[data-voucher-action=edit]").click()');await until('!document.getElementById("dr-show").disabled');
+  assert.equal(await js('document.getElementById("dr-number").textContent'),'000001');
+  await js(`document.getElementById('dr-actual').value=320;document.getElementById('dr-actual').dispatchEvent(new Event('input',{bubbles:true}));`);
+  await click('dr-save');await until('!document.getElementById("dr-save").disabled');
+  assert.equal(await js('document.getElementById("dr-number").textContent'),'000001');
+  assert.equal(await js('document.getElementById("dr-statement").textContent.includes("90.00")'),true);
+  await js('document.querySelector("[data-voucher-action=preview]").click()');await until('document.getElementById("dr-preview").open && !document.getElementById("dr-close-preview").disabled');
+  assert.equal(await js('document.getElementById("dr-preview-content").textContent.includes("000001")'),true);
+  await click('dr-close-preview');await until('!document.getElementById("dr-preview").open');
+  await js('document.getElementById("dr-statement").scrollIntoView({block:"start"});void 0');
+  await new Promise(resolve=>setTimeout(resolve,100));
+  const image=await win.webContents.capturePage();
+  fs.writeFileSync(path.join(sandbox,'daily-ui.png'),image.toPNG());
+  await js('document.querySelector("[data-voucher-action=delete]").click()');await until('document.getElementById("dr-delete-dialog").open && !document.getElementById("dr-cancel-delete").disabled');
+  await click('dr-cancel-delete');assert.equal(vouchers.size,1);
+  await js('document.querySelector("[data-voucher-action=delete]").click()');await until('document.getElementById("dr-delete-dialog").open && !document.getElementById("dr-confirm-delete").disabled');
+  await click('dr-confirm-delete');await until('!document.getElementById("dr-delete-dialog").open && !document.getElementById("dr-show").disabled');
+  assert.equal(vouchers.size,0);
+  assert.equal(await js('document.querySelectorAll("[data-voucher-action=delete]").length'),0);
+  assert.equal(await js('document.getElementById("dr-number").textContent'),await js('t("idr_number_pending")'));
+  await click('dr-save');await until('!document.getElementById("dr-save").disabled');
+  assert.equal(await js('document.getElementById("dr-number").textContent'),'000002');
+  assert.deepEqual(errors,[]);
+  console.log('Independent daily UI smoke test passed (Arabic/English, totals, save/reopen, settings snapshot, statement and print templates).');
+  console.log('Screenshot: '+path.join(sandbox,'daily-ui.png'));
+  win.destroy();app.exit(0);
+}).catch(error=>{console.error(error);if(win)win.destroy();app.exit(1);});

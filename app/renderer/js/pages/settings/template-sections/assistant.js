@@ -33,6 +33,15 @@ export const assistantSection = `    <!-- Assistant & Developer -->
               ⬇️ تحديث التطبيق الآن
             </button>
           </div>
+          <details class="release-notes" style="margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px;">
+            <summary data-i18n="release_notes_title">ما الجديد في هذا الإصدار</summary>
+            <ul>
+              <li data-i18n="release_note_opening_settlement"></li>
+              <li data-i18n="release_note_dashboard">لوحة رئيسية أوضح مع تفاصيل الأرقام وملخص نهاية اليوم.</li>
+              <li data-i18n="release_note_keyboard">تحسين الاختصارات والتنقل بلوحة المفاتيح.</li>
+              <li data-i18n="release_note_privacy">تحسين إخفاء الأرقام والتنبيهات والأرصدة.</li>
+            </ul>
+          </details>
         </div>
 
         <div class="assistant-credits" style="margin-bottom: 14px;">

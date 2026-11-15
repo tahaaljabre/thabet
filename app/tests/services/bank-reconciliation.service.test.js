@@ -2,7 +2,7 @@ const path = require('path');
 const { closeDatabase, dbRun, waitForDatabaseReady } = require('../../main/services/database');
 const { saveBankAccount, saveBankTransaction } = require('../../main/services/banks.service');
 const reconciliation = require('../../main/services/bank-reconciliation.service');
-const { closeAccountingPeriod } = require('../../main/services/accounting-periods.service');
+const { closeAccountingPeriod, reopenAccountingPeriod } = require('../../main/services/accounting-periods.service');
 
 describe('Bank reconciliation', () => {
   const yearId = 1301;
@@ -63,5 +63,22 @@ describe('Bank reconciliation', () => {
 
   it('requires approved bank reconciliation before monthly closing', async () => {
     await expect(closeAccountingPeriod(yearId, 1)).resolves.toMatchObject({ status: 'closed' });
+  });
+
+  it('protects closed dates and requires a fresh approval after a historical edit', async () => {
+    const [session] = await reconciliation.listReconciliations(yearId, bankId);
+    const data = await reconciliation.getReconciliation(session.id);
+    const [bankCandidate] = (await reconciliation.getLineCandidates(data.lines[0].id))
+      .filter(candidate => candidate.source_type === 'bank');
+    const edit = {
+      id: bankCandidate.source_id, year_id: yearId, tx_date: '2031-01-15',
+      tx_type: 'Deposit', to_account_id: bankId, amount: 80
+    };
+    await expect(saveBankTransaction(edit)).rejects.toThrow('FIN_ACCOUNTING_PERIOD_CLOSED');
+    await reopenAccountingPeriod(yearId, 1, 'Correct historical amount');
+    await reconciliation.approveReconciliation(session.id);
+    await saveBankTransaction(edit);
+    expect((await reconciliation.getReconciliation(session.id)).session.status).toBe('review');
+    await expect(reconciliation.approveReconciliation(session.id)).rejects.toThrow('BANK_RECONCILIATION_STALE_MATCH');
   });
 });

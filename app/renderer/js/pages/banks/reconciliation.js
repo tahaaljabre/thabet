@@ -150,7 +150,9 @@ async function approveBankReconciliationSession(id) {
     await loadBankReconciliations();
     await openBankReconciliation(id);
   } catch (error) {
-    showToast(`${t('bank_reconciliation_approve_failed')}: ${error.message}`, 'error');
+    showToast(error.message.includes('BANK_RECONCILIATION_STALE_MATCH')
+      ? t('bank_reconciliation_stale_match')
+      : `${t('bank_reconciliation_approve_failed')}: ${error.message}`, 'error');
   }
 }
 

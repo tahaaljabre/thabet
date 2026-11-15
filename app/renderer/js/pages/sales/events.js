@@ -13,6 +13,7 @@ import { renderSalesChannels } from './channels.js';
 
 let salesSessionListenerAttached = false;
 let salesChannelsListenerAttached = false;
+let reportLoadSequence = 0;
 
 // Date helper
 function getLocalDateString() {
@@ -182,14 +183,19 @@ async function handleCashierChange(e) {
 async function handleLoadStateForDate(dateStr) {
   const select = document.getElementById('select-report-cashier');
   const cashierName = select ? select.value : '';
+  const yearId = globals.currentYearId;
+  const sequence = ++reportLoadSequence;
+  const isCurrent = () => sequence === reportLoadSequence && yearId === globals.currentYearId
+    && cashierName === (select?.value || '') && dateStr === globals.currentSelectedDate;
 
   try {
-    const report = await fetchReportState(dateStr, cashierName, globals.currentYearId);
+    const report = await fetchReportState(dateStr, cashierName, yearId);
+    if (!isCurrent()) return;
     if (report && report.success === false) {
       console.warn("fetchReportState returned error:", report.error);
       throw new Error(report.error);
     }
-    updateState(report || {
+    updateState(report ? { ...report, year_id: yearId } : {
       reportDate: dateStr,
       year_id: globals.currentYearId,
       cashierName: cashierName,
@@ -199,9 +205,10 @@ async function handleLoadStateForDate(dateStr) {
       purchases: []
     });
   } catch (err) {
+    if (!isCurrent()) return;
     updateState({
       reportDate: dateStr,
-      year_id: globals.currentYearId,
+      year_id: null,
       cashierName: cashierName,
       cashierUser: document.getElementById('input-cashier-user').value || '',
       cashierActual: 0,
@@ -212,6 +219,6 @@ async function handleLoadStateForDate(dateStr) {
 
   ui.updateFormInputs(state);
   renderSalesChannels(globals.appSettings, state.channelSales || {});
-  ui.renderLockState(state.isClosed === 1);
+  ui.renderLockState(Boolean(state.isClosed));
   await loadCashierReports();
 }

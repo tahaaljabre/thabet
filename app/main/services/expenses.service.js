@@ -24,9 +24,8 @@ async function saveExpensesReport(payload) {
   const purchases = payload.purchases;
   if (!reportDate) throw new Error('تاريخ المصروفات مطلوب');
   if (!Array.isArray(purchases)) throw new Error('قائمة المصروفات غير صالحة');
-  await assertAccountingDateOpen(yearId, reportDate);
-
   return withTransaction(async () => {
+    await assertAccountingDateOpen(yearId, reportDate);
     const existing = await dbGet(
       'SELECT voucher_number FROM expenses WHERE report_date = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0 AND voucher_number IS NOT NULL LIMIT 1',
       [reportDate, yearId]
@@ -44,8 +43,8 @@ async function saveExpensesReport(payload) {
       await dbRun(
         `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
          voided_by = ?, void_reason = 'استبدال المصروف بعد التعديل'
-         WHERE reference_type = 'expense' AND reference_id = ? AND COALESCE(is_voided, 0) = 0`,
-        [getActiveUser(), row.id]
+         WHERE reference_type = 'expense' AND reference_id = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0`,
+        [getActiveUser(), row.id, yearId]
       );
     }
     await dbRun(
@@ -72,7 +71,8 @@ async function saveExpensesReport(payload) {
       let accountId = null;
       if (expense.account_id && expense.account_id !== 'cash') {
         const chosenBank = await dbGet('SELECT id FROM BankAccounts WHERE id = ? AND year_id = ?', [expense.account_id, yearId]);
-        if (chosenBank) accountId = chosenBank.id;
+        if (!chosenBank) throw new Error('FIN_BANK_ACCOUNT_INVALID');
+        accountId = chosenBank.id;
       }
       if (!accountId) accountId = vault?.id || null;
       const result = await dbRun(
@@ -134,7 +134,7 @@ async function saveExpensesReport(payload) {
       yearId
     );
     return { success: true, expenseVoucherNumber: voucherNumber, savedPurchasesCount: purchases.length };
-  });
+  }, { immediate: true });
 }
 
 async function getExpensesLedger(startDate, endDate, yearId) {
@@ -183,8 +183,11 @@ async function deleteDailyExpenses(reportDate, yearId) {
     await dbRun(
       `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
        voided_by = ?, void_reason = ?
-       WHERE tx_date = ? AND reference_type = 'expense' AND year_id = ? AND COALESCE(is_voided, 0) = 0`,
-      [getActiveUser(), `إلغاء مصروفات ${reportDate}`, reportDate, yearId]
+       WHERE reference_type = 'expense' AND year_id = ? AND COALESCE(is_voided, 0) = 0
+         AND reference_id IN (
+           SELECT id FROM expenses WHERE report_date = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0
+         )`,
+      [getActiveUser(), `إلغاء مصروفات ${reportDate}`, yearId, reportDate, yearId]
     );
     await dbRun(
       `UPDATE expenses SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,

@@ -5,6 +5,7 @@ const ExcelJS = require('exceljs');
 const { dbAll, dbGet, dbRun, getActiveUser, assertAccountingDateOpen } = require('./database');
 const banksService = require('./banks.service');
 const accounting = require('./accounting.service');
+const { withTransaction } = require('./database/transaction');
 
 const previews = new Map();
 const HEADER_ALIASES = {
@@ -275,41 +276,67 @@ async function ignoreLine(lineId, note) {
 }
 
 async function createAdjustment(lineId, category = 'Bank adjustment') {
-  const line = await dbGet(
-    `SELECT l.*, r.year_id FROM BankStatementLines l
-     JOIN BankReconciliations r ON r.id=l.reconciliation_id WHERE l.id=?`,
-    [lineId]
-  );
-  if (!line) throw new Error('BANK_RECONCILIATION_LINE_NOT_FOUND');
-  const tx = line.amount_minor > 0
-    ? { tx_type: 'Deposit', to_account_id: line.bank_account_id }
-    : { tx_type: 'Withdrawal', from_account_id: line.bank_account_id };
-  const saved = await banksService.saveBankTransaction({
-    ...tx,
-    tx_date: line.tx_date,
-    amount: Math.abs(line.amount_minor) / 100,
-    description: `${category}: ${line.description || line.reference || ''}`,
-    created_by: getActiveUser(),
-    year_id: line.year_id
-  });
-  await matchLine(lineId, 'bank', saved.id);
-  await dbRun("UPDATE BankStatementLines SET match_status='adjusted' WHERE id=?", [lineId]);
-  return saved;
+  return withTransaction(async () => {
+    const line = await dbGet(
+      `SELECT l.*, r.year_id, r.status AS session_status FROM BankStatementLines l
+       JOIN BankReconciliations r ON r.id=l.reconciliation_id WHERE l.id=?`,
+      [lineId]
+    );
+    if (!line) throw new Error('BANK_RECONCILIATION_LINE_NOT_FOUND');
+    if (!['draft', 'review'].includes(line.session_status) || !['unmatched', 'suggested'].includes(line.match_status)) {
+      throw new Error('BANK_RECONCILIATION_LINE_ALREADY_RESOLVED');
+    }
+    const tx = line.amount_minor > 0
+      ? { tx_type: 'Deposit', to_account_id: line.bank_account_id }
+      : { tx_type: 'Withdrawal', from_account_id: line.bank_account_id };
+    const saved = await banksService.saveBankTransaction({
+      ...tx,
+      tx_date: line.tx_date,
+      amount: Math.abs(line.amount_minor) / 100,
+      description: `${category}: ${line.description || line.reference || ''}`,
+      created_by: getActiveUser(),
+      year_id: line.year_id
+    });
+    await matchLine(lineId, 'bank', saved.id);
+    await dbRun("UPDATE BankStatementLines SET match_status='adjusted' WHERE id=?", [lineId]);
+    return saved;
+  }, { immediate: true });
 }
 
-async function approveReconciliation(sessionId) {
+function approveReconciliation(sessionId) {
+  return withTransaction(() => approveStatement(sessionId), { immediate: true });
+}
+
+async function approveStatement(sessionId) {
   const data = await getReconciliation(sessionId);
   if (!data) throw new Error('BANK_RECONCILIATION_NOT_FOUND');
+  await assertAccountingDateOpen(data.session.year_id, data.session.end_date);
+  const staleMatches = await dbGet(
+    `SELECT 1 AS found FROM BankReconciliationMatches m
+     JOIN BankStatementLines l ON l.id=m.statement_line_id
+     LEFT JOIN BankTransactions b ON b.id=m.bank_transaction_id
+     LEFT JOIN JournalLines j ON j.id=m.journal_line_id
+     LEFT JOIN JournalEntries e ON e.id=j.entry_id
+     WHERE l.reconciliation_id=? AND (
+       (m.bank_transaction_id IS NOT NULL AND (b.id IS NULL OR COALESCE(b.is_voided,0)=1
+         OR ABS(julianday(b.tx_date)-julianday(l.tx_date)) > 3
+         OR CASE WHEN b.to_account_id=l.bank_account_id THEN COALESCE(b.amount_minor,ROUND(b.amount*100))
+                 WHEN b.from_account_id=l.bank_account_id THEN -COALESCE(b.amount_minor,ROUND(b.amount*100))
+                 ELSE 0 END <> l.amount_minor))
+       OR (m.journal_line_id IS NOT NULL AND (e.id IS NULL OR e.reversed_by_entry_id IS NOT NULL))
+     ) LIMIT 1`, [sessionId]
+  );
+  if (staleMatches) throw new Error('BANK_RECONCILIATION_STALE_MATCH');
   if (data.lines.some(line => !['matched', 'adjusted', 'ignored'].includes(line.match_status))) {
     throw new Error('BANK_RECONCILIATION_UNRESOLVED_LINES');
   }
   const account = await accounting.ensureBankLedgerAccount(data.session.bank_account_id, data.session.year_id);
-  const bank = await dbGet('SELECT opening_balance_minor, opening_balance FROM BankAccounts WHERE id=?', [data.session.bank_account_id]);
+  const bank = await dbGet('SELECT opening_balance_minor, opening_balance, start_date FROM BankAccounts WHERE id=?', [data.session.bank_account_id]);
   const ledger = await dbGet(
     `SELECT COALESCE(SUM(jl.debit_minor-jl.credit_minor),0) AS movement_minor
      FROM JournalLines jl JOIN JournalEntries je ON je.id=jl.entry_id
-     WHERE jl.account_id=? AND je.status='posted' AND je.entry_date<=?`,
-    [account.id, data.session.end_date]
+     WHERE jl.account_id=? AND je.year_id=? AND je.status='posted' AND je.entry_date BETWEEN ? AND ?`,
+    [account.id, data.session.year_id, bank.start_date || '2000-01-01', data.session.end_date]
   );
   const bookMinor = Number(bank.opening_balance_minor ?? Math.round(Number(bank.opening_balance || 0) * 100)) + Number(ledger.movement_minor || 0);
   const differenceMinor = Number(data.session.statement_closing_minor) - bookMinor;

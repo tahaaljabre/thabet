@@ -1,50 +1,30 @@
 async function executeYearEndClosing() {
-  const rawProfit = window.safeParseFloat(document.getElementById('closing-netprofit').getAttribute('data-raw')) || 0;
-  const rawZakat = window.safeParseFloat(document.getElementById('closing-zakat').getAttribute('data-raw')) || 0;
-  const rawDistributable = window.safeParseFloat(document.getElementById('closing-distributable').getAttribute('data-raw')) || 0;
+  if (executeYearEndClosing.inProgress) return;
+  const yearId = window.currentYearId;
+  const nextYearName = String(Number(window.currentYearName) + 1);
+  const partners = partnersList.map(partner => ({ ...partner }));
+  const totalPct = partners.reduce((sum, partner) => sum + Number(partner.percentage), 0);
+  if (Math.abs(totalPct - 100) > 0.000001) return alert(t('err_distribute_100_pct'));
 
-  if (rawProfit <= 0) return alert(t('err_no_profit_to_close'));
-
-  if (typeof hasNegativeBankBalance !== 'undefined' && hasNegativeBankBalance) {
-    return alert(t('negative_balance_closing_error'));
-  }
-
-  const totalPct = partnersList.reduce((sum, p) => sum + p.percentage, 0);
-  if (totalPct !== 100) return alert(t('err_distribute_100_pct'));
-
-  const closingExplanation = window.currentLang?.() === 'en'
-    ? 'The closing will record Zakat as payable and deduct it from distributable profit. No bank or cash balance will be reduced until you create the actual payment voucher. Continue?'
-    : 'سيتم تسجيل الزكاة كمبلغ مستحق وخصمها من الربح القابل للتوزيع فقط. لن ينخفض أي بنك أو صندوق حتى تسجل سند الدفع الفعلي. هل تريد المتابعة؟';
-  if (await window.api.confirmDialog(closingExplanation)) {
-    const nextYearName = (parseInt(window.currentYearName) + 1).toString();
-    try {
-      // Save the closing figures as obligations. Paying Zakat or partner shares
-      // is a separate cash event and must be recorded later against the actual account.
-      await window.api.saveClosingReport({
-        yearId: window.currentYearId,
-        closingDate: window.getLocalDateString(),
-        netProfit: rawProfit,
-        zakat: rawZakat,
-        distributableProfit: rawDistributable,
-        pdfBase64: ''
-      });
-
-      // Save partners list to database for historical retrieval
-      await window.api.saveClosingPartners(window.currentYearId, partnersList);
-
-      // Lock financial year and create next year. Bank balances are carried
-      // forward unchanged until real payment vouchers are posted.
-      const closeRes = await window.api.closeFinancialYear(window.currentYearId, nextYearName);
-      if (closeRes.success) {
-        alert(t('msg_year_closed_success') + nextYearName);
-        window.location.reload();
-      }
-    } catch (err) {
-      alert(t('err_execute_closing') + err.message);
-    }
+  executeYearEndClosing.inProgress = true;
+  try {
+    if (!await window.api.confirmDialog(t('confirm_execute_closing'))) return;
+    const result = await window.api.closeFinancialYear(yearId, nextYearName, partners);
+    if (!result?.success) throw new Error(result?.error || t('err_execute_closing'));
+    alert(t('msg_year_closed_success') + nextYearName);
+    window.location.reload();
+  } catch (err) {
+    const messages = {
+      FIN_ALL_MONTHS_MUST_BE_CLOSED: 'monthly_error_all_months_required',
+      FIN_NEGATIVE_BANK_BALANCE: 'negative_balance_closing_error',
+      FIN_YEAR_HAS_LATER_TRANSACTIONS: 'closing_later_transactions'
+    };
+    const code = Object.keys(messages).find(key => err.message.includes(key));
+    alert(code ? t(messages[code]) : t('err_execute_closing') + err.message);
+  } finally {
+    executeYearEndClosing.inProgress = false;
   }
 }
-
 
 // Partner Statement of Account
 async function reopenActiveYear() {
@@ -67,7 +47,9 @@ async function reopenActiveYear() {
         if (typeof window.dispatchEvent === 'function') window.dispatchEvent(new Event('stateChanged'));
       }
     } catch (err) {
-      alert(t('err_prefix') + err.message);
+      alert(err.message.includes('FIN_YEAR_REOPEN_HAS_SUCCESSOR')
+        ? t('closing_reopen_has_successor')
+        : t('err_prefix') + err.message);
     }
   }
 }

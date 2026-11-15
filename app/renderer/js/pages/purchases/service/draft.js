@@ -3,7 +3,14 @@ import * as ui from '../ui.js';
 
 let editingPurchaseId = null;
 
+export function resetPurchaseEditor() {
+  editingPurchaseId = null;
+  ui.clearFormInputs();
+  ui.resetAddButton();
+}
+
 export function addPurchase() {
+  if (state.reportDate !== ui.getPurchaseReportDate()) return;
   const name = document.getElementById('expense-name').value.trim();
   const qty = document.getElementById('expense-qty').value.trim();
   const amountStr = document.getElementById('expense-amount').value.trim();

@@ -171,6 +171,26 @@ body.vip-privacy-blur .home-dashboard .home-bank-row strong:hover {
 .home-alert-settings { align-self: start; width: 30px; height: 30px; border: 1px solid var(--border); border-radius: 9px; background: var(--card); color: var(--text); cursor: pointer; }
 .home-alerts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
 .home-alerts[hidden] { display: none; }
+.home-dashboard > .home-welcome > .home-date-row {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.home-date-row label { font-size: 12px; font-weight: 800; }
+.home-date-row input, .home-date-row button {
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+}
+.home-date-row button { cursor: pointer; }
+.home-dashboard.home-date-pending :is(.home-top-panel, .home-action-center, [data-home-panel="channels"], [data-home-panel="closing"]) {
+  visibility: hidden;
+}
 .home-alert { max-width: 100%; padding: 5px 10px; border: 1px solid rgba(188,112,44,.35); border-radius: 999px; background: rgba(210,149,76,.12); color: var(--text); font-size: 10px; font-weight: 800; text-align: right; cursor: pointer; }
 .home-alert:hover, .home-alert:focus-visible { border-color: #b67838; background: rgba(210,149,76,.22); }
 .home-sparkline { position: absolute; bottom: 12px; left: 17px; width: 38%; height: 34px; overflow: visible; pointer-events: none; }

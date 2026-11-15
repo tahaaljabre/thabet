@@ -58,9 +58,13 @@ async function deleteBankAccount(id) {
       if (res.success) {
         alert(t('msg_bank_deleted'));
         loadBanksData();
+      } else if (res.error) {
+        throw new Error(res.error);
       }
     } catch (err) {
-      alert(t('err_prefix') + err.message);
+      alert(err.message.includes('FIN_BANK_ACCOUNT_HAS_MAPPINGS')
+        ? t('bank_account_has_mappings')
+        : t('err_prefix') + err.message);
     }
   }
 }
@@ -89,8 +93,12 @@ async function saveBankSalesMappings() {
     if (res.success) {
       alert(t('msg_mapping_saved'));
       loadBanksData();
+    } else if (res.error) {
+      throw new Error(res.error);
     }
   } catch (err) {
-    alert(t('err_prefix') + err.message);
+    alert(err.message.includes('FIN_BANK_MAPPING_HAS_SALES')
+      ? t('bank_mapping_has_sales')
+      : t('err_prefix') + err.message);
   }
 }

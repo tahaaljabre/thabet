@@ -1,18 +1,23 @@
 const { dbGet, dbAll, dbRun } = require('./database');
+const { withTransaction } = require('./database/transaction');
 
 const { getFinancialSummary } = require('./finance.service');
 
-async function getHomeActivity(yearId) {
+async function getHomeActivity(yearId, date) {
+  const params = date ? [yearId, date] : [yearId];
   const [sales, vault, banks] = await Promise.all([
     dbAll(`SELECT report_date AS date, voucher_number AS id, cashier_name AS detail,
       COALESCE(cash_sales, 0) + COALESCE(kbank, 0) + COALESCE(grab, 0) + COALESCE(lineman, 0) + COALESCE(krungsri, 0) +
       COALESCE((SELECT SUM(amount) FROM DailyReportChannelSales c WHERE c.report_date = d.report_date AND c.cashier_name = d.cashier_name AND c.year_id = d.year_id), 0) AS amount
-      FROM daily_reports d WHERE year_id = ? AND COALESCE(is_voided, 0) = 0 ORDER BY report_date DESC LIMIT 6`, [yearId]),
+      FROM daily_reports d WHERE year_id = ? AND COALESCE(is_voided, 0) = 0
+      ${date ? 'AND report_date = ?' : ''} ORDER BY report_date DESC LIMIT 6`, params),
     dbAll(`SELECT voucher_date AS date, id, category AS detail, amount FROM CashGeneralVouchers
-      WHERE year_id = ? AND COALESCE(is_voided, 0) = 0 ORDER BY voucher_date DESC, id DESC LIMIT 6`, [yearId]),
+      WHERE year_id = ? AND COALESCE(is_voided, 0) = 0
+      ${date ? 'AND voucher_date = ?' : ''} ORDER BY voucher_date DESC, id DESC LIMIT 6`, params),
     dbAll(`SELECT tx_date AS date, id, description AS detail, amount,
       COALESCE(from_account_id, to_account_id) AS accountId FROM BankTransactions
-      WHERE year_id = ? AND COALESCE(is_voided, 0) = 0 ORDER BY tx_date DESC, id DESC LIMIT 6`, [yearId])
+      WHERE year_id = ? AND COALESCE(is_voided, 0) = 0
+      ${date ? 'AND tx_date = ?' : ''} ORDER BY tx_date DESC, id DESC LIMIT 6`, params)
   ]);
   return [
     ...sales.map(row => ({ ...row, type: 'sales' })),
@@ -153,24 +158,38 @@ async function getCashiers() {
   return dbCashiers;
 }
 
+async function cashierHasHistory(name) {
+  return dbGet(
+    `SELECT 1 AS found FROM daily_reports WHERE cashier_name = ?
+     UNION ALL SELECT 1 FROM DailyReportChannelSales WHERE cashier_name = ? LIMIT 1`,
+    [name, name]
+  );
+}
+
 async function saveCashier(cashier) {
-  if (cashier.id) {
-    const oldCashier = await dbGet('SELECT name FROM cashiers WHERE id = ?', [cashier.id]);
-    const oldName = oldCashier ? oldCashier.name : null;
-    
-    await dbRun('UPDATE cashiers SET name = ?, active_user = ? WHERE id = ?', [cashier.name, cashier.active_user, cashier.id]);
-    
-    if (oldName) {
-      await dbRun('UPDATE daily_reports SET cashier_name = ?, cashier_user = ? WHERE cashier_name = ? AND is_closed = 0', [cashier.name, cashier.active_user, oldName]);
+  return withTransaction(async () => {
+    const name = String(cashier.name || '').trim();
+    const activeUser = String(cashier.active_user || '').trim();
+    if (!name || !activeUser) throw new Error('FIN_CASHIER_FIELDS_REQUIRED');
+    if (!cashier.id) {
+      return dbRun('INSERT INTO cashiers (name, active_user) VALUES (?, ?)', [name, activeUser]);
     }
+    const existing = await dbGet('SELECT name FROM cashiers WHERE id = ?', [cashier.id]);
+    if (!existing) throw new Error('FIN_CASHIER_NOT_FOUND');
+    if (name !== existing.name && (await cashierHasHistory(existing.name) || await cashierHasHistory(name))) {
+      throw new Error('FIN_CASHIER_HISTORY');
+    }
+    await dbRun('UPDATE cashiers SET name = ?, active_user = ? WHERE id = ?', [name, activeUser, cashier.id]);
     return { success: true };
-  } else {
-    return await dbRun('INSERT INTO cashiers (name, active_user) VALUES (?, ?)', [cashier.name, cashier.active_user]);
-  }
+  }, { immediate: true });
 }
 
 async function deleteCashier(id) {
-  return await dbRun('DELETE FROM cashiers WHERE id = ?', [id]);
+  return withTransaction(async () => {
+    const cashier = await dbGet('SELECT name FROM cashiers WHERE id = ?', [id]);
+    if (cashier && await cashierHasHistory(cashier.name)) throw new Error('FIN_CASHIER_HISTORY');
+    return dbRun('DELETE FROM cashiers WHERE id = ?', [id]);
+  }, { immediate: true });
 }
 
 module.exports = {

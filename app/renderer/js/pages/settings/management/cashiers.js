@@ -85,12 +85,15 @@ async function handleSaveCashier() {
     const payload = { name, active_user };
     if (editingCashierId !== null) payload.id = editingCashierId;
     
-    await createOrUpdateCashier(payload);
+    const result = await createOrUpdateCashier(payload);
+    if (result?.success === false) throw new Error(result.error || t('cashier_save_failed'));
     showToast(t('cashier_save_success'), 'success');
     cancelEditCashier();
     await loadCashiersList();
   } catch (err) {
-    showToast(`${t('cashier_save_failed')}: ${err.message}`, 'error');
+    showToast(err.message.includes('FIN_CASHIER_HISTORY')
+      ? t('cashier_has_history')
+      : `${t('cashier_save_failed')}: ${err.message}`, 'error');
   }
 }
 
@@ -109,7 +112,9 @@ async function handleDeleteCashier(id, name) {
     showToast(t('cashier_delete_success'), 'success');
     await loadCashiersList();
   } catch (err) {
-    showToast(`${t('cashier_delete_failed')}: ${err.message}`, 'error');
+    showToast(err.message.includes('FIN_CASHIER_HISTORY')
+      ? t('cashier_has_history')
+      : `${t('cashier_delete_failed')}: ${err.message}`, 'error');
   }
 }
 export function bindCashierManagement() {

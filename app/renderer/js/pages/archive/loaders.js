@@ -75,7 +75,7 @@ async function loadArchivedEmployeeTxs() {
         <td>${window.appSettings?.currency || ''}${(tx.amount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
         <td>${tx.notes || '-'}</td>
         <td>
-          ${tx.is_archived ? `<button class="btn-primary" style="padding: 4px 8px; font-size: 11px;" onclick="restoreItem('employee_tx', ${tx.id})">${t('restore_button')}</button>` : '<span style="font-size:10px;color:var(--muted);">تابع لموظف مؤرشف</span>'}
+          ${tx.voided_at ? t('archive_cancelled_transaction') : tx.is_archived ? `<button class="btn-primary" style="padding: 4px 8px; font-size: 11px;" onclick="restoreItem('employee_tx', ${tx.id})">${t('restore_button')}</button>` : '<span style="font-size:10px;color:var(--muted);">تابع لموظف مؤرشف</span>'}
         </td>
       </tr>
     `).join('');
@@ -105,7 +105,7 @@ async function loadArchivedSupplierTxs() {
           <td>${window.appSettings?.currency || ''}${(tx.amount || 0).toLocaleString('en-US', {minimumFractionDigits: 2})}</td>
           <td>${tx.notes || '-'}</td>
           <td>
-            ${tx.is_archived ? `<button class="btn-primary" style="padding: 4px 8px; font-size: 11px;" onclick="restoreItem('supplier_tx', ${tx.id})">${t('restore_button')}</button>` : '<span style="font-size:10px;color:var(--muted);">تابع لمورد مؤرشف</span>'}
+            ${tx.voided_at ? t('archive_cancelled_transaction') : tx.is_archived ? `<button class="btn-primary" style="padding: 4px 8px; font-size: 11px;" onclick="restoreItem('supplier_tx', ${tx.id})">${t('restore_button')}</button>` : '<span style="font-size:10px;color:var(--muted);">تابع لمورد مؤرشف</span>'}
           </td>
         </tr>
       `;

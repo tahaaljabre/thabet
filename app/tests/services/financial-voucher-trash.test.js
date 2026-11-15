@@ -79,4 +79,21 @@ describe('Financial voucher trash', () => {
     expect(restored.purchases).toHaveLength(2);
     expect(restored.purchases.reduce((sum, row) => sum + row.amount, 0)).toBe(100);
   });
+
+  test('keeps the current purchases when a bank is invalid or an old voucher is restored over them', async () => {
+    const report = {
+      reportDate: '2026-04-13', year_id: 1,
+      purchases: [{ name: 'Original purchase', amount: 100, category: 'food' }]
+    };
+    await saveExpensesReport(report);
+    await expect(saveExpensesReport({
+      ...report, purchases: [{ ...report.purchases[0], amount: 50, account_id: 999999 }]
+    })).rejects.toThrow('FIN_BANK_ACCOUNT_INVALID');
+    expect((await getExpensesByDate(report.reportDate, 1)).purchases[0].amount).toBe(100);
+    await deleteDailyExpenses(report.reportDate, 1);
+    const item = (await getTrashItems(1)).find(row => row.display_name.includes(report.reportDate));
+    await saveExpensesReport({ ...report, purchases: [{ ...report.purchases[0], amount: 80 }] });
+    await expect(restoreTrashItem(item.id)).rejects.toThrow('ERR_RECORD_ALREADY_EXISTS');
+    expect((await getExpensesByDate(report.reportDate, 1)).purchases[0].amount).toBe(80);
+  });
 });

@@ -1,28 +1,12 @@
 async function printVaultSummary() {
-  if (!vaultData) return alert(t('show_data_first'));
+  const periodData = await fetchVaultReports(true);
+  if (!periodData) return;
+  const versionInfo = await window.api.getAppVersion?.().catch(() => null);
+  const version = String(versionInfo?.version || '');
   const isEn = typeof window.currentLang === 'function' && window.currentLang() === 'en';
-  const defaultChannels = [
-    { key: 'kbank', nameAr: 'شبكة - KBank', nameEn: 'KBank Network' },
-    { key: 'grab', nameAr: 'جراب فود', nameEn: 'GrabFood' },
-    { key: 'lineman', nameAr: 'لاين مان', nameEn: 'LineMan' },
-    { key: 'krungsri', nameAr: 'كرونغسري أونلاين', nameEn: 'Krungsri Online' }
-  ];
-  const activeChannels = (Array.isArray(window.appSettings?.salesChannels) && window.appSettings.salesChannels.length > 0
-    ? window.appSettings.salesChannels
-    : defaultChannels
-  ).filter(channel => !channel.deleted && channel.active !== false);
-
-  const getChannelName = channel => {
-    const def = defaultChannels.find(d => d.key === channel.key);
-    return (isEn ? (channel.nameEn || def?.nameEn) : (channel.nameAr || def?.nameAr))
-      || channel.nameAr || channel.nameEn || def?.nameAr || channel.key;
-  };
-
-  const getChannelCommissionRate = key => {
-    if (key === 'grab') return Number.parseFloat(window.appSettings?.grabCommission) || 0;
-    if (key === 'lineman') return Number.parseFloat(window.appSettings?.linemanCommission) || 0;
-    return 0;
-  };
+  const reportChannels = getVaultReportChannels(periodData);
+  const getChannelName = channel =>
+    (isEn ? channel.nameEn : channel.nameAr) || channel.nameAr || channel.nameEn || channel.key;
 
   const getReportChannelGross = (report, key) => {
     const raw = Object.hasOwn(report, key) ? report[key] : report.channel_sales?.[key];
@@ -40,30 +24,26 @@ async function printVaultSummary() {
     return categoryKeys[cat] ? window.t(categoryKeys[cat]) : cat;
   };
 
-  const start = document.getElementById('vault-start-date').value;
-  const end = document.getElementById('vault-end-date').value;
+  const { start, end, cashSummary } = periodData;
   const currency = window.appSettings?.currency || '';
   const fmt = val => `${currency}${(Number(val) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-  let grandTotalCash = 0;
-  let grandTotalOnlineGross = 0;
-  let grandTotalOnlineCommission = 0;
-  let grandTotalOnlineNet = 0;
-  let grandTotalExpenses = 0;
-  const grandChannelsGross = {};
-  activeChannels.forEach(ch => { grandChannelsGross[ch.key] = 0; });
+
+  const cashRow = (key, amount) =>
+    `<div class="print-voucher-row"><span>${t(key)}</span><span dir="ltr">${fmt(amount)}</span></div>`;
+  const additionalCashRows = cash =>
+    (cash.additionalInflows ? cashRow('vault_additional_cash_inflows', cash.additionalInflows) : '')
+    + (cash.additionalOutflows ? cashRow('vault_additional_cash_outflows', cash.additionalOutflows) : '');
 
   const ensureMonth = (map, month) => {
     if (!map[month]) {
       const channels = {};
-      activeChannels.forEach(ch => { channels[ch.key] = 0; });
+      reportChannels.forEach(ch => { channels[ch.key] = 0; });
       map[month] = {
         cash: 0,
         channels,
         onlineGross: 0,
         onlineComm: 0,
-        onlineNet: 0,
-        expenses: 0,
         opExp: 0,
         empTxs: 0,
         supTxs: 0,
@@ -76,116 +56,82 @@ async function printVaultSummary() {
 
   const monthlyData = {};
 
-  vaultData.reports.forEach(r => {
+  periodData.reports.forEach(r => {
     if (!r.report_date) return;
     const month = r.report_date.substring(0, 7);
     const m = ensureMonth(monthlyData, month);
 
     const cash = Number.parseFloat(r.cash_sales) || 0;
     m.cash += cash;
-    grandTotalCash += cash;
 
-    activeChannels.forEach(ch => {
+    reportChannels.forEach(ch => {
       const gross = getReportChannelGross(r, ch.key);
-      const rate = getChannelCommissionRate(ch.key);
-      const comm = gross * (rate / 100);
-      const net = gross - comm;
-
       m.channels[ch.key] = (m.channels[ch.key] || 0) + gross;
       m.onlineGross += gross;
-      m.onlineComm += comm;
-      m.onlineNet += net;
-
-      grandChannelsGross[ch.key] = (grandChannelsGross[ch.key] || 0) + gross;
-      grandTotalOnlineGross += gross;
-      grandTotalOnlineCommission += comm;
-      grandTotalOnlineNet += net;
     });
   });
+  for (const { date, amount } of periodData.commissions || []) {
+    const month = ensureMonth(monthlyData, date.slice(0, 7));
+    month.onlineComm += amount;
+  }
 
-  vaultData.expenses.forEach(e => {
+  periodData.expenses.forEach(e => {
     if (!e.report_date) return;
     const month = e.report_date.substring(0, 7);
     const m = ensureMonth(monthlyData, month);
     const exp = Number(e.amount) || 0;
     m.opExp += exp;
-    m.expenses += exp;
-    grandTotalExpenses += exp;
   });
 
-  let grandTotalEmpTxs = 0;
-  let grandTotalSupTxs = 0;
-  if (vaultData.employeeTxs) {
-    vaultData.employeeTxs.forEach(tx => {
+  if (periodData.employeeTxs) {
+    periodData.employeeTxs.forEach(tx => {
       if (!tx.tx_date) return;
       const month = tx.tx_date.substring(0, 7);
       const m = ensureMonth(monthlyData, month);
-      const empAmount = tx.amount > 0 ? tx.amount : (tx.allowances || 0);
+      const empAmount = Number(tx.amount) || 0;
       m.empTxs += empAmount;
-      grandTotalEmpTxs += empAmount;
     });
   }
 
-  if (vaultData.supplierTxs) {
-    vaultData.supplierTxs.forEach(tx => {
+  if (periodData.supplierTxs) {
+    periodData.supplierTxs.forEach(tx => {
       if (!tx.tx_date || tx.tx_type !== 'عليه') return;
       const month = tx.tx_date.substring(0, 7);
       const m = ensureMonth(monthlyData, month);
       const supAmount = Number(tx.amount) || 0;
       m.supTxs += supAmount;
-      grandTotalSupTxs += supAmount;
     });
   }
 
-  let grandTotalVouchers = 0;
-  if (vaultData.generalVouchers) {
-    vaultData.generalVouchers.forEach(v => {
-      if (!v.voucher_date) return;
+  if (periodData.generalVouchers) {
+    periodData.generalVouchers.forEach(v => {
+      if (!v.voucher_date || ['Zakat', 'Partner Withdrawal', 'Profit Distribution'].includes(v.category)) return;
       const month = v.voucher_date.substring(0, 7);
       const m = ensureMonth(monthlyData, month);
       const amount = Number(v.amount) || 0;
       m.generalVouchers += amount;
       const catLabel = translateVoucherCategory(v.category || 'Other');
       m.voucherByCat[catLabel] = (m.voucherByCat[catLabel] || 0) + amount;
-      grandTotalVouchers += amount;
     });
   }
+
+  for (const month of Object.keys(cashSummary.months)) ensureMonth(monthlyData, month);
 
   const sortedMonths = Object.keys(monthlyData).sort();
   let monthsHtml = '';
 
   sortedMonths.forEach(month => {
     const data = monthlyData[month];
-    const totalSales = data.cash + data.onlineNet;
-    const totalExp = data.expenses;
-    const totalEmpTxs = data.empTxs || 0;
-    const totalSupTxs = data.supTxs || 0;
-    const totalGenVouchers = data.generalVouchers || 0;
-    const net = totalSales - totalExp - totalEmpTxs - totalSupTxs - totalGenVouchers;
+    const cash = cashSummary.months[month] || {};
+    const totalSales = cash.sales || 0;
+    const net = cash.net || 0;
 
-    let netStyle = 'font-weight: bold;';
-    let netLabel = `${t('net_total')} (${isEn ? 'Month' : 'الشهر'})`;
-    if (net < 0) {
-      netStyle = 'color: #d32f2f !important; font-weight: bold;';
-      netLabel = `${t('net_total')} (${t('net_deficit')})`;
-    } else if (net > 0) {
-      netStyle = 'color: #2e7d32 !important; font-weight: bold;';
-      netLabel = `${t('net_total')} (${t('net_surplus')})`;
-    }
+    const netStyle = net < 0 ? 'color: #d32f2f !important; font-weight: bold;'
+      : 'color: #2e7d32 !important; font-weight: bold;';
 
-    const channelsHtml = activeChannels.map(ch => {
+    const channelsHtml = reportChannels.map(ch => {
       const gross = data.channels[ch.key] || 0;
-      const rate = getChannelCommissionRate(ch.key);
-      const comm = gross * (rate / 100);
-      const netCh = gross - comm;
       const chName = window.escapeHTML(getChannelName(ch));
-      if (rate > 0 && gross > 0) {
-        return `
-          <div class="print-voucher-row" style="border-bottom: none; padding: 1px 6px; font-size: 12.5px; color: #334155;">
-            <span>• ${chName} <small style="color:#b45309;">(${t('comm_rate_short')} ${rate}%: -${fmt(comm)})</small></span>
-            <span dir="ltr" style="font-weight:600;">${fmt(netCh)}</span>
-          </div>`;
-      }
       return `
         <div class="print-voucher-row" style="border-bottom: none; padding: 1px 6px; font-size: 12.5px; color: #334155;">
           <span>• ${chName}</span>
@@ -219,19 +165,9 @@ async function printVaultSummary() {
             <div style="margin: 4px 0; padding: 5px 7px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;">
               <div style="font-size: 11.5px; font-weight: bold; color: #1e3a8a; margin-bottom: 2px;">🌐 ${t('online_sales_detailed_header')}</div>
               ${channelsHtml}
-              ${data.onlineComm > 0 ? `
-                <div class="print-voucher-row" style="border-bottom: none; padding: 1px 6px; font-size: 11.5px; color: #64748b; border-top: 1px dotted #cbd5e1; margin-top: 2px;">
-                  <span>${t('online_gross_before_comm')}</span>
-                  <span dir="ltr">${fmt(data.onlineGross)}</span>
-                </div>
-                <div class="print-voucher-row" style="border-bottom: none; padding: 1px 6px; font-size: 11.5px; color: #dc2626;">
-                  <span>${t('online_commissions_deducted')}</span>
-                  <span dir="ltr">-${fmt(data.onlineComm)}</span>
-                </div>
-              ` : ''}
               <div class="print-voucher-row" style="border-bottom: none; padding: 3px 6px 1px 6px; font-weight: bold; color: #15803d; border-top: 1px solid #cbd5e1; margin-top: 2px; font-size: 12.5px;">
-                <span>${t('online_net_after_comm')}</span>
-                <span dir="ltr">${fmt(data.onlineNet)}</span>
+                <span>${t('total_online_card_sales')}</span>
+                <span dir="ltr">${fmt(data.onlineGross)}</span>
               </div>
             </div>
             <div class="print-voucher-row amount" style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed #ccc;">
@@ -242,19 +178,21 @@ async function printVaultSummary() {
           <div style="flex: 1; padding-right: 12px;">
             <h4 style="margin: 0 0 6px 0; color: #333; font-size: 14px;">${t('expenses_header') || (isEn ? 'Expenses & Advances' : 'المصروفات والسلف')}</h4>
             <div class="print-voucher-row" style="border-bottom: none; padding: 2px 0;"><span>${t('purchases_and_operating_expenses')}</span><span style="color:#d32f2f" dir="ltr">${fmt(data.opExp || 0)}</span></div>
-            <div class="print-voucher-row" style="border-bottom: none; padding: 2px 0;"><span>${t('total_emp_txs')}</span><span style="color:#d84315" dir="ltr">${fmt(totalEmpTxs + (data.salaries || 0))}</span></div>
-            <div class="print-voucher-row" style="border-bottom: none; padding: 2px 0;"><span>${t('total_sup_txs')}</span><span style="color:#8e24aa" dir="ltr">${fmt(totalSupTxs)}</span></div>
-            <div class="print-voucher-row" style="border-bottom: none; padding: 2px 0;"><span>${t('general_vouchers_payment')}</span><span style="color:#0277bd" dir="ltr">${fmt(totalGenVouchers)}</span></div>
+            <div class="print-voucher-row" style="border-bottom: none; padding: 2px 0;"><span>${t('total_emp_txs')}</span><span style="color:#d84315" dir="ltr">${fmt(data.empTxs)}</span></div>
+            <div class="print-voucher-row" style="border-bottom: none; padding: 2px 0;"><span>${t('total_sup_txs')}</span><span style="color:#8e24aa" dir="ltr">${fmt(data.supTxs)}</span></div>
+            <div class="print-voucher-row" style="border-bottom: none; padding: 2px 0;"><span>${t('general_vouchers_payment')}</span><span style="color:#0277bd" dir="ltr">${fmt(data.generalVouchers)}</span></div>
             ${voucherBreakdownHtml}
+            ${data.onlineComm > 0 ? cashRow('dashboard_app_commissions_total', data.onlineComm) : ''}
             <div class="print-voucher-row amount" style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed #ccc;">
-              <span class="lbl">${t('total_monthly_expenses') || (isEn ? 'Total Monthly Expenses' : 'إجمالي مصروفات الشهر')}</span>
-              <span style="color:#b71c1c" dir="ltr">${fmt(totalExp + totalEmpTxs + totalSupTxs + totalGenVouchers)}</span>
+              <span class="lbl">${t('dashboard_paid_expenses_total')}</span>
+              <span style="color:#b71c1c" dir="ltr">${fmt(cash.paidExpenses)}</span>
             </div>
           </div>
         </div>
         
+        ${additionalCashRows(cash)}
         <div class="print-voucher-row amount" style="margin-top: 4px; padding: 7px 10px; background-color: #f0f0f0; border-radius: 5px; border-bottom: none; ${netStyle}">
-          <span class="lbl" style="${netStyle}">${netLabel}</span>
+          <span class="lbl" style="${netStyle}">${t('dashboard_cash_net_flow')}</span>
           <span style="${netStyle}" dir="ltr">${fmt(net)}</span>
         </div>
       </div>
@@ -265,16 +203,9 @@ async function printVaultSummary() {
     monthsHtml = `<div style="text-align: center; margin-top: 20px; color: #777;">${t('no_data_period')}</div>`;
   }
 
-  const grandNet = (grandTotalCash + grandTotalOnlineNet) - grandTotalExpenses - grandTotalEmpTxs - grandTotalSupTxs - grandTotalVouchers;
-  let grandNetStyle = 'font-weight: bold;';
-  let grandNetLabel = `${t('net_total')}`;
-  if (grandNet < 0) {
-    grandNetStyle = 'color: #d32f2f !important; font-weight: bold;';
-    grandNetLabel = `${t('net_total')} (${t('net_deficit')})`;
-  } else if (grandNet > 0) {
-    grandNetStyle = 'color: #2e7d32 !important; font-weight: bold;';
-    grandNetLabel = `${t('net_total')} (${t('net_surplus')})`;
-  }
+  const grandNet = cashSummary.net;
+  const grandNetStyle = grandNet < 0 ? 'color: #d32f2f !important; font-weight: bold;'
+    : 'color: #2e7d32 !important; font-weight: bold;';
 
   const html = `<!DOCTYPE html>
 <html lang="${isEn ? 'en' : 'ar'}" dir="${isEn ? 'ltr' : 'rtl'}">
@@ -315,18 +246,19 @@ async function printVaultSummary() {
           <div style="display: flex; justify-content: space-around; font-size: 15px;">
             <div style="text-align: center;">
               <p style="margin: 2px 0; color: #555;">${t('total_sales')}</p>
-              <p style="margin: 2px 0; font-weight: bold; color: #7A1A22;" dir="ltr">${fmt(grandTotalCash + grandTotalOnlineNet)}</p>
+              <p style="margin: 2px 0; font-weight: bold; color: #7A1A22;" dir="ltr">${fmt(cashSummary.sales)}</p>
             </div>
             <div style="text-align: center; border-right: 1px solid #ccc; padding-right: 15px;">
-              <p style="margin: 2px 0; color: #555;">${t('total_monthly_expenses') || (isEn ? 'Total Monthly Expenses' : 'إجمالي المصروفات')}</p>
-              <p style="margin: 2px 0; font-weight: bold; color: #c62828;" dir="ltr">${fmt(grandTotalExpenses + grandTotalEmpTxs + grandTotalSupTxs + grandTotalVouchers)}</p>
+              <p style="margin: 2px 0; color: #555;">${t('dashboard_paid_expenses_total')}</p>
+              <p style="margin: 2px 0; font-weight: bold; color: #c62828;" dir="ltr">${fmt(cashSummary.paidExpenses)}</p>
             </div>
             <div style="text-align: center; border-right: 1px solid #ccc; padding-right: 15px;">
-              <p style="margin: 2px 0; color: #555;">${grandNetLabel}</p>
+              <p style="margin: 2px 0; color: #555;">${t('dashboard_cash_net_flow')}</p>
               <p style="margin: 2px 0; font-size: 17px; ${grandNetStyle}" dir="ltr">${fmt(grandNet)}</p>
             </div>
           </div>
         </div>
+        ${additionalCashRows(cashSummary)}
         <div style="margin-top: 16px; display: flex; justify-content: space-around; text-align: center; font-size: 14px; font-weight: bold;">
           <div>
             <p style="margin: 0;">${t('accountant_sig') || (isEn ? 'Accountant Signature' : 'توقيع المحاسب')}</p>
@@ -338,6 +270,7 @@ async function printVaultSummary() {
           </div>
         </div>
       </div>
+      ${/^\d+\.\d+\.\d+$/.test(version) ? `<div dir="ltr" style="text-align: left; color: #64748b; font-size: 10px;">v${version}</div>` : ''}
     </div>
 </body>
 </html>`;

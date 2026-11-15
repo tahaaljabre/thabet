@@ -54,6 +54,7 @@ export const importLegacyData = createIpcCall('importLegacyData');
 
 // User & Authentication channels
 export const checkUsersCount = createIpcCall('checkUsersCount');
+export const getLoginUsernames = createIpcCall('getLoginUsernames');
 export const createUser = createIpcCall('createUser');
 export const updateUser = createIpcCall('updateUser');
 export const loginUser = createIpcCall('loginUser');

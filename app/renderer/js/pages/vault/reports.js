@@ -44,7 +44,40 @@ if (window.api && typeof window.api.onAppDataUpdated === 'function') {
   });
 }
 
-async function fetchVaultReports() {
+function getVaultReportChannels(data) {
+  const defaults = [
+    { key: 'kbank', nameAr: 'شبكة - KBank', nameEn: 'KBank Network' },
+    { key: 'grab', nameAr: 'جراب فود', nameEn: 'GrabFood' },
+    { key: 'lineman', nameAr: 'لاين مان', nameEn: 'LineMan' },
+    { key: 'krungsri', nameAr: 'كرونغسري أونلاين', nameEn: 'Krungsri Online' }
+  ];
+  const configured = window.appSettings?.salesChannels;
+  const channels = new Map((Array.isArray(configured) ? configured : defaults)
+    .map(channel => [channel.key, channel]));
+  const selected = new Set([...channels.values()]
+    .filter(channel => !channel.deleted && channel.active !== false).map(channel => channel.key));
+  for (const report of data.reports || []) {
+    for (const { key } of defaults) {
+      if (Number(report[key])) selected.add(key);
+    }
+    for (const [key, amount] of Object.entries(report.channel_sales || {})) {
+      if (Number(amount)) selected.add(key);
+    }
+  }
+  for (const { channel } of data.commissions || []) selected.add(channel);
+  const byDefaultKey = new Map(defaults.map(channel => [channel.key, channel]));
+  return [...selected].map(key => {
+    const configuredChannel = channels.get(key);
+    const fallback = byDefaultKey.get(key);
+    return {
+      key,
+      nameAr: configuredChannel?.nameAr || fallback?.nameAr,
+      nameEn: configuredChannel?.nameEn || fallback?.nameEn
+    };
+  });
+}
+
+async function fetchVaultReports(includeCashSummary = false) {
   try {
     const latestSettings = await window.api.getAppSettings();
     if (latestSettings) window.appSettings = { ...(window.appSettings || {}), ...latestSettings };
@@ -67,48 +100,36 @@ async function fetchVaultReports() {
   if (start > end) return alert(window.t('date_order_error'));
   try {
     const activeYearId = window.currentYearId || 1;
-    vaultData = await window.api.getVaultReports(start, end, activeYearId);
+    vaultData = await window.api.getVaultReports(start, end, activeYearId, includeCashSummary);
     const isEn = typeof window.currentLang === 'function' && window.currentLang() === 'en';
-    const defaultChannels = [
-      { key: 'kbank', nameAr: 'شبكة - KBank', nameEn: 'KBank Network' },
-      { key: 'grab', nameAr: 'جراب فود', nameEn: 'GrabFood' },
-      { key: 'lineman', nameAr: 'لاين مان', nameEn: 'LineMan' },
-      { key: 'krungsri', nameAr: 'كرونغسري أونلاين', nameEn: 'Krungsri Online' }
-    ];
-    const activeChannels = (Array.isArray(window.appSettings?.salesChannels) && window.appSettings.salesChannels.length > 0
-      ? window.appSettings.salesChannels
-      : defaultChannels
-    ).filter(ch => !ch.deleted && ch.active !== false);
+    const reportChannels = getVaultReportChannels(vaultData);
 
-    const getChannelRate = key => {
-      if (key === 'grab') return parseFloat(window.appSettings?.grabCommission) || 0;
-      if (key === 'lineman') return parseFloat(window.appSettings?.linemanCommission) || 0;
-      return 0;
-    };
-
-    const channelTotals = {};
-    activeChannels.forEach(ch => { channelTotals[ch.key] = { gross: 0, comm: 0, net: 0 }; });
+    const channelTotals = new Map(reportChannels.map(ch => [ch.key, { net: 0, commission: 0 }]));
 
     let sumCash = 0;
     let sumOnline = 0;
+    let sumCommission = 0;
     let sumExpenses = 0;
     let sumEmployeeTxs = 0;
     let sumSupplierTxs = 0;
 
     vaultData.reports.forEach(r => {
       sumCash += (parseFloat(r.cash_sales) || 0);
-      activeChannels.forEach(ch => {
+      reportChannels.forEach(ch => {
         const raw = Object.hasOwn(r, ch.key) ? r[ch.key] : r.channel_sales?.[ch.key];
         const gross = parseFloat(raw) || 0;
-        const rate = getChannelRate(ch.key);
-        const comm = gross * (rate / 100);
-        const net = gross - comm;
-        channelTotals[ch.key].gross += gross;
-        channelTotals[ch.key].comm += comm;
-        channelTotals[ch.key].net += net;
-        sumOnline += net;
+        channelTotals.get(ch.key).net += gross;
+        sumOnline += gross;
       });
     });
+    for (const { channel, amount } of vaultData.commissions || []) {
+      const total = channelTotals.get(channel);
+      if (!total) continue;
+      total.commission += amount;
+      total.net -= amount;
+      sumOnline -= amount;
+      sumCommission += amount;
+    }
 
     let breakdownContainer = document.getElementById('vault-online-channels-breakdown');
     if (!breakdownContainer) {
@@ -123,18 +144,16 @@ async function fetchVaultReports() {
     }
     if (breakdownContainer) {
       const currency = window.appSettings?.currency || '';
-      breakdownContainer.innerHTML = activeChannels.map(ch => {
-        const def = defaultChannels.find(d => d.key === ch.key);
-        const label = (isEn ? (ch.nameEn || def?.nameEn) : (ch.nameAr || def?.nameAr)) || ch.nameAr || ch.nameEn || ch.key;
-        const tObj = channelTotals[ch.key] || { gross: 0, comm: 0, net: 0 };
-        const rate = getChannelRate(ch.key);
-        const rateBadge = (rate > 0 && tObj.gross > 0)
-          ? ` <small style="color:var(--muted); font-size:11px;">(${window.t('comm_rate_short')} ${rate}%)</small>`
+      breakdownContainer.innerHTML = reportChannels.map(ch => {
+        const label = (isEn ? ch.nameEn : ch.nameAr) || ch.nameAr || ch.nameEn || ch.key;
+        const { net, commission } = channelTotals.get(ch.key);
+        const commissionBadge = commission > 0
+          ? ` <small style="color:var(--muted); font-size:11px;">(${window.t('comm_rate_short')} ${currency}${commission.toFixed(2)})</small>`
           : '';
         return `
           <div class="cashier-row">
-            <span class="c-key">💳 ${window.escapeHTML(label)}${rateBadge}</span>
-            <span class="c-val" style="color:var(--beige3)">${currency}${tObj.net.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+            <span class="c-key">💳 ${window.escapeHTML(label)}${commissionBadge}</span>
+            <span class="c-val" style="color:var(--beige3)">${currency}${net.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
           </div>
         `;
       }).join('');
@@ -199,16 +218,11 @@ async function fetchVaultReports() {
       }
     }
 
-    let sumDeposits = 0;
-    let sumWithdrawals = 0;
-    if (vaultData.bankTxs) {
-      vaultData.bankTxs.forEach(bt => {
-        if (bt.tx_type === 'Deposit') sumDeposits += bt.amount;
-        else if (bt.tx_type === 'Withdrawal') sumWithdrawals += bt.amount;
-      });
-    }
-
     const currency = window.appSettings?.currency || '';
+    const onlineLabel = document.getElementById('vault-online-total-label');
+    const onlineLabelKey = sumCommission > 0 ? 'online_net_after_comm' : 'total_online_card_sales';
+    onlineLabel.dataset.i18n = onlineLabelKey;
+    onlineLabel.textContent = window.t(onlineLabelKey);
     document.getElementById('vault-sum-cash').innerText = currency + sumCash.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     document.getElementById('vault-sum-online').innerText = currency + sumOnline.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     document.getElementById('vault-sum-expenses').innerText = currency + sumExpenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -216,9 +230,9 @@ async function fetchVaultReports() {
     document.getElementById('vault-sum-suppliers').innerText = currency + sumSupplierTxs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     document.getElementById('vault-sum-vouchers').innerText = currency + sumVouchers.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     
-    // CashBalance = (Sales Cash + Bank Withdrawals) - (Cash Payments + General Cash Vouchers + Bank Deposits)
-    const netBalance = (sumCash + sumWithdrawals) - sumExpenses - sumEmployeeTxs - sumSupplierTxs - sumVouchers - sumDeposits;
+    const netBalance = vaultData.cashVaultMovement;
     document.getElementById('vault-sum-net').innerText = currency + netBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return { ...vaultData, start, end };
   } catch (error) {
     console.error(error);
     alert(window.t('vault_data_load_error'));

@@ -1,3 +1,4 @@
+const { initializeIndependentDailySchema } = require('./schema/independent-daily');
 const { initializeSalesSchema } = require('./schema/sales');
 const { initializeSupportingSchema } = require('./schema/supporting');
 const { finalizeSchema } = require('./schema/finalize');
@@ -18,6 +19,7 @@ db.serialize(() => {
       db.run('PRAGMA wal_autocheckpoint = 1000;');
       
       initializeSalesSchema(db);
+      initializeIndependentDailySchema(db);
 
       db.run(`CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -188,7 +190,9 @@ db.serialize(() => {
       addColumnIfNotExists('employee_transactions', 'absence_days', 'REAL DEFAULT 0', () => {});
       addColumnIfNotExists('employee_transactions', 'deductions', 'REAL DEFAULT 0', () => {});
       addColumnIfNotExists('employee_transactions', 'allowances', 'REAL DEFAULT 0', () => {});
-      addColumnIfNotExists('employee_transactions', 'is_archived', 'INTEGER DEFAULT 0', () => {});
+      addColumnIfNotExists('employee_transactions', 'is_archived', 'INTEGER DEFAULT 0', () => {
+        db.run('CREATE INDEX IF NOT EXISTS idx_employee_tx_archived ON employee_transactions(is_archived)');
+      });
       addColumnIfNotExists('employee_transactions', 'year_id', 'INTEGER', () => { db.run("UPDATE employee_transactions SET year_id = (SELECT YearID FROM FinancialYears ORDER BY YearID ASC LIMIT 1) WHERE year_id IS NULL"); });
 
       addColumnIfNotExists('suppliers', 'is_archived', 'INTEGER DEFAULT 0', () => {});
@@ -196,7 +200,9 @@ db.serialize(() => {
 
       addColumnIfNotExists('supplier_transactions', 'amount', 'REAL DEFAULT 0', () => {});
       addColumnIfNotExists('supplier_transactions', 'tx_type', "TEXT DEFAULT 'عليه'", () => {});
-      addColumnIfNotExists('supplier_transactions', 'is_archived', 'INTEGER DEFAULT 0', () => {});
+      addColumnIfNotExists('supplier_transactions', 'is_archived', 'INTEGER DEFAULT 0', () => {
+        db.run('CREATE INDEX IF NOT EXISTS idx_supplier_tx_archived ON supplier_transactions(is_archived)');
+      });
       addColumnIfNotExists('supplier_transactions', 'voided_at', 'TEXT', () => {});
       addColumnIfNotExists('supplier_transactions', 'voided_by', 'TEXT', () => {});
       addColumnIfNotExists('supplier_transactions', 'void_reason', 'TEXT', () => {});
@@ -219,6 +225,7 @@ db.serialize(() => {
       addColumnIfNotExists('employee_transactions', 'voided_by', 'TEXT', () => {});
       addColumnIfNotExists('employee_transactions', 'void_reason', 'TEXT', () => {});
       addColumnIfNotExists('supplier_transactions', 'voucher_no', 'INTEGER', () => {
+        db.run('CREATE INDEX IF NOT EXISTS idx_supplier_tx_voucher_no ON supplier_transactions(voucher_no)');
         db.exec(`
           CREATE TRIGGER IF NOT EXISTS prevent_duplicate_supplier_voucher_insert
           BEFORE INSERT ON supplier_transactions
@@ -246,6 +253,7 @@ db.serialize(() => {
       addColumnIfNotExists('daily_reports', 'vat_minor', 'INTEGER', () => {});
       addColumnIfNotExists('daily_reports', 'net_sales_minor', 'INTEGER', () => {});
       addColumnIfNotExists('daily_reports', 'voucher_number', 'INTEGER', () => {
+        db.run('CREATE INDEX IF NOT EXISTS idx_daily_reports_voucher_num ON daily_reports(voucher_number)', () => {});
         db.exec(`
           CREATE TRIGGER IF NOT EXISTS prevent_duplicate_sales_voucher_insert
           BEFORE INSERT ON daily_reports
@@ -367,10 +375,8 @@ db.serialize(() => {
       // 4. CREATE INDEXES
       db.run("CREATE INDEX IF NOT EXISTS idx_employee_tx_emp_id ON employee_transactions(employee_id)");
       db.run("CREATE INDEX IF NOT EXISTS idx_employee_tx_date ON employee_transactions(tx_date)");
-      db.run("CREATE INDEX IF NOT EXISTS idx_employee_tx_archived ON employee_transactions(is_archived)");
       db.run("CREATE INDEX IF NOT EXISTS idx_supplier_tx_sup_id ON supplier_transactions(supplier_id)");
       db.run("CREATE INDEX IF NOT EXISTS idx_supplier_tx_date ON supplier_transactions(tx_date)");
-      db.run("CREATE INDEX IF NOT EXISTS idx_supplier_tx_archived ON supplier_transactions(is_archived)");
       db.run("CREATE INDEX IF NOT EXISTS idx_salary_history_emp_id ON employee_salary_history(employee_id)");
       db.run("CREATE INDEX IF NOT EXISTS idx_employee_archive_periods_employee ON employee_archive_periods(employee_id, archived_at)");
       db.run("CREATE INDEX IF NOT EXISTS idx_employees_category_id ON employees(category_id)");

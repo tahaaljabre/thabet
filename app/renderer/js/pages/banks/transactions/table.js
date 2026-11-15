@@ -61,8 +61,9 @@ function renderBankTransactionsTable() {
         <td>${tx.created_by}</td>
         <td class="no-print" style="display:flex; gap:5px; justify-content:center;">
           <button class="btn-secondary" style="padding:2px 5px; font-size:11px;" onclick="printGeneralBankVoucher(${tx.id})">${t('btn_print')}</button>
-          <button class="btn-primary" style="padding:2px 5px; font-size:11px;" onclick="editBankTransaction(${tx.id})">${t('btn_edit')}</button>
+          ${tx.reference_type ? '' : `<button class="btn-primary" style="padding:2px 5px; font-size:11px;" onclick="editBankTransaction(${tx.id})">${t('btn_edit')}</button>
           <button class="btn-danger" style="padding:2px 5px; font-size:11px;" onclick="deleteBankTransaction(${tx.id})">${t('btn_delete')}</button>
+          `}
         </td>
       </tr>
     `;

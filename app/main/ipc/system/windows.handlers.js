@@ -46,8 +46,8 @@ function broadcastToAllWindows(mainWindow, channel, payload) {
   }
 }
 
-function destroyAllPooledWindows() {
-  isQuitting = true;
+function destroyAllPooledWindows(quitting = false) {
+  if (quitting) isQuitting = true;
   visibleSections.clear();
   for (const [, win] of sectionWindows.entries()) {
     if (win && !win.isDestroyed()) {
@@ -63,16 +63,16 @@ function destroyAllPooledWindows() {
 function registerWindowHandlers(mainWindow) {
   if (app && typeof app.on === 'function') {
     app.on('before-quit', () => {
-      destroyAllPooledWindows();
+      destroyAllPooledWindows(true);
     });
   }
 
   if (mainWindow && typeof mainWindow.isDestroyed === 'function' ? !mainWindow.isDestroyed() : Boolean(mainWindow && typeof mainWindow.on === 'function')) {
     mainWindow.on('close', () => {
-      destroyAllPooledWindows();
+      destroyAllPooledWindows(true);
     });
     mainWindow.on('closed', () => {
-      destroyAllPooledWindows();
+      destroyAllPooledWindows(true);
     });
   }
 
@@ -145,6 +145,7 @@ function registerWindowHandlers(mainWindow) {
   });
 
   ipcMain.handle('open-section-window', async (event, options = {}) => {
+    if (!getWindowSession(event.sender.id)?.role) return { success: false };
     const {
       section,
       tabId = '',
@@ -221,6 +222,7 @@ function registerWindowHandlers(mainWindow) {
         preload: path.join(__dirname, '..', '..', '..', 'renderer', 'preload.js'),
         contextIsolation: true,
         nodeIntegration: false,
+        sandbox: true,
         backgroundThrottling: false
       }
     });
@@ -271,7 +273,7 @@ function registerWindowHandlers(mainWindow) {
       }
     });
 
-    const htmlPath = path.join(__dirname, '..', '..', '..', 'index.html');
+    const htmlPath = path.join(__dirname, '..', '..', '..', section === 'independent-daily' ? 'independent-daily.html' : 'index.html');
     await childWin.loadFile(htmlPath, {
       query: {
         standalone: section,
@@ -293,4 +295,4 @@ function registerWindowHandlers(mainWindow) {
   });
 }
 
-module.exports = { registerWindowHandlers };
+module.exports = { registerWindowHandlers, destroyAllPooledWindows };

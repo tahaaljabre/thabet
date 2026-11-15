@@ -13,7 +13,7 @@ async function getAllSuppliersStatement(startDate, endDate, yearId) {
         ELSE -COALESCE(amount_minor, CAST(ROUND(amount * 100) AS INTEGER))
       END) / 100.0 as openingBalance
       FROM supplier_transactions 
-      WHERE supplier_id=? AND tx_date < ? AND COALESCE(is_archived, 0) = 0 AND year_id = ?
+      WHERE supplier_id=? AND tx_date < ? AND voided_at IS NULL AND year_id = ?
     `, [sup.id, startDate, yearId]);
     const openingBalance = (openingRows[0] && openingRows[0].openingBalance) || 0;
     
@@ -24,7 +24,7 @@ async function getAllSuppliersStatement(startDate, endDate, yearId) {
         SUM(CASE WHEN tx_type IN ('عليه', 'خصم')
           THEN COALESCE(amount_minor, CAST(ROUND(amount * 100) AS INTEGER)) ELSE 0 END) / 100.0 as totalPayments
       FROM supplier_transactions 
-      WHERE supplier_id=? AND tx_date >= ? AND tx_date <= ? AND COALESCE(is_archived, 0) = 0 AND year_id = ?
+      WHERE supplier_id=? AND tx_date >= ? AND tx_date <= ? AND voided_at IS NULL AND year_id = ?
     `, [sup.id, startDate, endDate, yearId]);
     const totalInvoices = (periodRows[0] && periodRows[0].totalInvoices) || 0;
     const totalPayments = (periodRows[0] && periodRows[0].totalPayments) || 0;
@@ -57,7 +57,8 @@ async function saveSupplier(sup) {
   const yearId = sup.year_id || 1;
   if (await isYearClosed(yearId)) throw new Error('السنة المالية مغلقة');
   if(sup.id) {
-    await dbRun("UPDATE suppliers SET name=?, phone=?, address=? WHERE id=?", [sup.name, sup.phone, sup.address, sup.id]);
+    const updated = await dbRun("UPDATE suppliers SET name=?, phone=?, address=? WHERE id=? AND year_id=?", [sup.name, sup.phone, sup.address, sup.id, yearId]);
+    if (!updated.changes) throw new Error('ERR_ACCOUNT_YEAR_MISMATCH');
     await logActivity('UPDATE', 'suppliers', sup.id, `تعديل المورد: ${sup.name}`, null, yearId);
     return sup.id;
   } else {
@@ -68,31 +69,41 @@ async function saveSupplier(sup) {
 }
 
 async function deleteSupplier(id) {
+  return withTransaction(async () => {
   const sup = await dbGet('SELECT * FROM suppliers WHERE id = ?', [id]);
+  if (!sup) return true;
   if (sup && await isYearClosed(sup.year_id)) throw new Error('السنة المالية مغلقة');
+  if (await dbGet('SELECT 1 AS found FROM supplier_transactions WHERE supplier_id = ? LIMIT 1', [id])) {
+    throw new Error('FIN_SUPPLIER_HAS_TRANSACTIONS');
+  }
   const supName = sup ? sup.name : '';
   await moveToTrash('suppliers', sup, sup ? sup.name : `مورد #${id}`, sup ? sup.year_id : 1);
   await dbRun("DELETE FROM suppliers WHERE id=?", [id]);
   await logActivity('DELETE', 'suppliers', id, `حذف المورد: ${supName}`, null, sup ? sup.year_id : 1);
   return true;
+  }, { immediate: true });
 }
 
 async function getSupplierTransactions(supId, yearId) {
   if (yearId !== undefined && yearId !== null) {
-    return await dbAll("SELECT * FROM supplier_transactions WHERE supplier_id=? AND year_id=? AND COALESCE(is_archived, 0) = 0 ORDER BY tx_date DESC, created_at DESC", [supId, yearId]);
+    return await dbAll("SELECT * FROM supplier_transactions WHERE supplier_id=? AND year_id=? AND voided_at IS NULL ORDER BY tx_date DESC, created_at DESC", [supId, yearId]);
   }
-  return await dbAll("SELECT * FROM supplier_transactions WHERE supplier_id=? AND COALESCE(is_archived, 0) = 0 ORDER BY tx_date DESC, created_at DESC", [supId]);
+  return await dbAll("SELECT * FROM supplier_transactions WHERE supplier_id=? AND voided_at IS NULL ORDER BY tx_date DESC, created_at DESC", [supId]);
 }
 
 async function saveSupplierTransaction(tx) {
   const yearId = tx.year_id || 1;
-  await assertAccountingDateOpen(yearId, tx.tx_date);
-  if (tx.id) {
-    const previousTx = await dbGet('SELECT tx_date, year_id FROM supplier_transactions WHERE id = ?', [tx.id]);
-    if (previousTx) await assertAccountingDateOpen(previousTx.year_id, previousTx.tx_date);
-  }
-  
   return withTransaction(async () => {
+    await assertAccountingDateOpen(yearId, tx.tx_date);
+    const previous = tx.id ? await dbGet('SELECT * FROM supplier_transactions WHERE id = ?', [tx.id]) : null;
+    if (tx.id && (!previous || previous.voided_at || Number(previous.year_id) !== Number(yearId)
+        || Number(previous.supplier_id) !== Number(tx.supplier_id))) {
+      throw new Error('FIN_TRANSACTION_NOT_EDITABLE');
+    }
+    if (previous) await assertAccountingDateOpen(yearId, previous.tx_date);
+    const owner = await dbGet('SELECT id FROM suppliers WHERE id = ? AND year_id = ?', [tx.supplier_id, yearId]);
+    if (!owner) throw new Error('ERR_ACCOUNT_YEAR_MISMATCH');
+    if (previous) await accounting.reverseSourceEntries(yearId, 'supplier', previous.id, previous.tx_date);
     let vault = await dbGet("SELECT id FROM BankAccounts WHERE is_cash_vault = 1 AND year_id = ? LIMIT 1", [yearId]);
     if (!vault) {
       const ins = await dbRun(
@@ -104,7 +115,8 @@ async function saveSupplierTransaction(tx) {
     let finalAccountId = vault ? vault.id : null;
     if (tx.account_id && tx.account_id !== 'cash') {
       const chosenBank = await dbGet('SELECT id FROM BankAccounts WHERE id = ? AND year_id = ?', [tx.account_id, yearId]);
-      if (chosenBank) finalAccountId = chosenBank.id;
+      if (!chosenBank) throw new Error('FIN_BANK_ACCOUNT_INVALID');
+      finalAccountId = chosenBank.id;
     }
     
     let txId = tx.id;
@@ -128,8 +140,8 @@ async function saveSupplierTransaction(tx) {
     await dbRun(
       `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
        voided_by = ?, void_reason = 'استبدال حركة المورد بعد التعديل'
-       WHERE reference_type = 'supplier' AND reference_id = ? AND COALESCE(is_voided, 0) = 0`,
-      [getActiveUser(), txId]
+       WHERE reference_type = 'supplier' AND reference_id = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0`,
+      [getActiveUser(), txId, yearId]
     );
     if (finalAccountId && tx.tx_type === 'عليه' && tx.amount > 0) {
       const desc = `سداد لمورد: ${supplierName}${tx.notes ? ' - ' + tx.notes : ''}`;
@@ -145,7 +157,10 @@ async function saveSupplierTransaction(tx) {
       const purchases = await accounting.getAccountByCode(yearId, '5010');
       let debitAccount = purchases;
       let creditAccount = payable;
-      if (tx.tx_type === 'عليه') {
+      if (tx.tx_type === 'خصم') {
+        debitAccount = payable;
+        creditAccount = purchases;
+      } else if (tx.tx_type === 'عليه') {
         debitAccount = payable;
         const bank = finalAccountId
           ? await dbGet('SELECT * FROM BankAccounts WHERE id = ? AND year_id = ?', [finalAccountId, yearId])
@@ -167,14 +182,14 @@ async function saveSupplierTransaction(tx) {
       });
     }
     return txId;
-  });
+  }, { immediate: true });
 }
 
 async function deleteSupplierTransaction(id) {
-  const tx = await dbGet('SELECT * FROM supplier_transactions WHERE id = ?', [id]);
-  if (tx) await assertAccountingDateOpen(tx.year_id, tx.tx_date);
-  
   return withTransaction(async () => {
+    const tx = await dbGet('SELECT * FROM supplier_transactions WHERE id = ? AND voided_at IS NULL', [id]);
+    if (!tx) return true;
+    await assertAccountingDateOpen(tx.year_id, tx.tx_date);
     let details = `إلغاء حركة مورد بقيمة ${tx ? tx.amount : 0} (${tx ? tx.tx_type : ''})`;
     if (tx) {
       const supplier = await dbGet('SELECT name FROM suppliers WHERE id = ?', [tx.supplier_id]);
@@ -188,17 +203,17 @@ async function deleteSupplierTransaction(id) {
     await dbRun(
       `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
        voided_by = ?, void_reason = ?
-       WHERE reference_type = 'supplier' AND reference_id = ? AND COALESCE(is_voided, 0) = 0`,
-      [getActiveUser(), details, id]
+       WHERE reference_type = 'supplier' AND reference_id = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0`,
+      [getActiveUser(), details, id, tx.year_id]
     );
     await dbRun(
       `UPDATE supplier_transactions SET is_archived = 1, voided_at = CURRENT_TIMESTAMP,
-       voided_by = ?, void_reason = ? WHERE id = ? AND COALESCE(is_archived, 0) = 0`,
+       voided_by = ?, void_reason = ? WHERE id = ? AND voided_at IS NULL`,
       [getActiveUser(), details, id]
     );
     await logActivity('CANCEL', 'supplier_transactions', id, details, null, tx ? tx.year_id : 1);
     return true;
-  });
+  }, { immediate: true });
 }
 
 
@@ -207,7 +222,7 @@ async function getSupplierTransactionByVoucher(voucherNo, yearId) {
     SELECT tx.*, s.name as supplier_name, s.phone as supplier_phone
     FROM supplier_transactions tx
     JOIN suppliers s ON tx.supplier_id = s.id
-    WHERE tx.voucher_no = ? AND tx.year_id = ? AND COALESCE(tx.is_archived, 0) = 0
+    WHERE tx.voucher_no = ? AND tx.year_id = ? AND tx.voided_at IS NULL
   `, [voucherNo, yearId]);
 }
 

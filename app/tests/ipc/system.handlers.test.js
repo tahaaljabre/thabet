@@ -2,6 +2,8 @@ jest.mock('../../main/services/system.service', () => ({
   getActiveUserRole: jest.fn()
 }));
 jest.mock('../../main/services/database', () => ({ db: {}, dbAll: jest.fn() }));
+jest.mock('../../main/services/database/backup', () => ({ saveDatabaseSnapshot: jest.fn() }));
+jest.mock('../../main/services/database/transaction', () => ({ withTransaction: operation => operation() }));
 jest.mock('../../main/services/google-drive.service', () => ({
   listBackups: jest.fn()
 }));
@@ -33,6 +35,7 @@ describe('System IPC registration', () => {
     expect(new Set(channels).size).toBe(channels.length);
     expect(channels).toEqual(expect.arrayContaining([
       'login-user',
+      'get-login-usernames',
       'run-financial-integrity-check',
       'get-financial-integrity-history',
       'get-accounting-periods',

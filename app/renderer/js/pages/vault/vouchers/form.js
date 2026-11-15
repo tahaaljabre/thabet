@@ -16,8 +16,21 @@ function handleVoucherAttachment(event) {
 }
 
 function viewVoucherAttachment(base64) {
-  const win = window.open();
-  win.document.write(`<iframe src="${base64}" frameborder="0" style="border:0; top:0px; left:0px; bottom:0px; right:0px; width:100%; height:100%;" allowfullscreen></iframe>`);
+  if (!/^data:(?:application\/pdf|image\/(?:png|jpeg|gif|webp));base64,[a-z0-9+/=]+$/i.test(base64)) return;
+  const dialog = document.createElement('dialog');
+  dialog.style.cssText = 'width:85vw;height:85vh';
+  const frame = document.createElement('iframe');
+  frame.title = t('voucher_attachment_preview');
+  frame.src = base64;
+  frame.style.cssText = 'width:100%;height:calc(100% - 36px);border:0';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.textContent = t('voucher_attachment_close');
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.append(close, frame);
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 

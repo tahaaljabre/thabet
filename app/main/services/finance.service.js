@@ -1,5 +1,6 @@
 const { dbAll } = require('./database');
 const { getAllEmployeesStatement } = require('./employees/statements');
+const { getAppSettings } = require('./system/settings');
 
 /**
  * خدمة الحسابات المالية الموحدة
@@ -43,6 +44,7 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
     dailySales: [],
     dailyExpenses: [],
     dailyCashOutflows: [],
+    monthlyCash: {},
     expensesCategories: {}
   };
 
@@ -54,6 +56,11 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
     dailyMap[d].accrualExpenses += accrualExpense;
     dailyMap[d].cashOutflows += cashOutflow;
   };
+  const cashMonth = date => (summary.monthlyCash[date.slice(0, 7)] ??= {
+    sales: 0, paidExpenses: 0, additionalInflows: 0, additionalOutflows: 0, net: 0
+  });
+
+  const fromMinor = value => (Number(value) || 0) / 100;
 
   // 1. المبيعات (Sales)
   let qSales = `SELECT report_date,
@@ -71,26 +78,29 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   const salesRows = await dbAll(qSales, pSales);
   salesRows.forEach(r => {
     let d = r.report_date;
-    let amt = (r.cash_sales||0) + (r.kbank||0) + (r.grab||0) + (r.lineman||0) + (r.krungsri||0);
+    let amt = fromMinor(r.cash_sales_minor) + fromMinor(r.kbank_minor) + fromMinor(r.grab_minor) + fromMinor(r.lineman_minor) + fromMinor(r.krungsri_minor);
     summary.totalSales += amt;
     summary.totalFinancialDeficit += Math.max(
-      (Number(r.cash_sales) || 0) - (Number(r.cashier_actual) || 0),
+      fromMinor(r.cash_sales_minor) - fromMinor(r.cashier_actual_minor),
       0
     );
-    summary.appCommissions.grab.sales += Number(r.grab) || 0;
-    summary.appCommissions.lineman.sales += Number(r.lineman) || 0;
+    summary.appCommissions.grab.sales += fromMinor(r.grab_minor);
+    summary.appCommissions.lineman.sales += fromMinor(r.lineman_minor);
     addDaily(d, amt, 0);
   });
   let qChannelSales = `SELECT report_date,
     COALESCE(amount_minor, CAST(ROUND(amount * 100) AS INTEGER)) AS amount_minor
-    FROM DailyReportChannelSales WHERE year_id = ?`;
+    FROM DailyReportChannelSales s WHERE year_id = ? AND NOT EXISTS (
+      SELECT 1 FROM daily_reports d WHERE d.year_id = s.year_id AND d.report_date = s.report_date
+        AND d.cashier_name = s.cashier_name AND COALESCE(d.is_voided, 0) = 1
+    )`;
   const pChannelSales = [activeYearId];
   if (cashierName) { qChannelSales += ' AND cashier_name = ?'; pChannelSales.push(cashierName); }
   if (startDate) { qChannelSales += ' AND report_date >= ?'; pChannelSales.push(startDate); }
   if (endDate) { qChannelSales += ' AND report_date <= ?'; pChannelSales.push(endDate); }
   const channelSalesRows = await dbAll(qChannelSales, pChannelSales);
   channelSalesRows.forEach(row => {
-    const amount = parseFloat(row.amount) || 0;
+    const amount = fromMinor(row.amount_minor);
     summary.totalSales += amount;
     addDaily(row.report_date, amount, 0);
   });
@@ -109,7 +119,7 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   const expRows = await dbAll(qExp, pExp);
   expRows.forEach(r => {
     let d = r.report_date;
-    let amt = r.amount || 0;
+    let amt = fromMinor(r.amount_minor);
     let cat = r.category || 'أخرى';
     
     // كل سجل في جدول المصروفات يمثل مبلغاً مدفوعاً فعلياً.
@@ -141,7 +151,7 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   const vouRows = await dbAll(qVou, pVou);
   vouRows.forEach(r => {
     let d = r.voucher_date;
-    let amt = r.amount || 0;
+    let amt = fromMinor(r.amount_minor);
     let cat = r.category || 'أخرى';
     
     // استثناء التوزيعات والزكاة والمسحوبات الشخصية لأنها ليست مصروفات تشغيلية تخصم من الربح التشغيلي
@@ -155,11 +165,13 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
     } else {
       summary.totalCashOutflows += amt;
       summary.totalNonOperatingCashOutflows += amt;
+      cashMonth(d).additionalOutflows += amt;
       addDaily(d, 0, 0, amt);
     }
   });
 
   // 4. عمولات تطبيقات التوصيل المسحوبة فعلياً من الحسابات البنكية.
+  const settings = await getAppSettings();
   let qCommissions = `
     SELECT tx_date, description,
       COALESCE(amount_minor, CAST(ROUND(amount * 100) AS INTEGER)) AS amount_minor
@@ -172,7 +184,7 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   if (endDate) { qCommissions += ' AND tx_date <= ?'; pCommissions.push(endDate); }
   const commissionRows = await dbAll(qCommissions, pCommissions);
   commissionRows.forEach(row => {
-    const amount = Number(row.amount) || 0;
+    const amount = fromMinor(row.amount_minor);
     const description = String(row.description || '');
     summary.totalAppCommissions += amount;
     summary.totalExpenses += amount;
@@ -186,16 +198,8 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
     summary.expensesCategories.dashboard_expense_category_app_commissions = summary.totalAppCommissions;
   }
 
-  let configuredGrabRate = 0;
-  let configuredLinemanRate = 0;
-  try {
-    const settingsRow = await dbAll("SELECT value FROM settings WHERE key = 'app_settings' LIMIT 1");
-    const settings = settingsRow[0]?.value ? JSON.parse(settingsRow[0].value) : {};
-    configuredGrabRate = Number(settings.grabCommission) || 0;
-    configuredLinemanRate = Number(settings.linemanCommission) || 0;
-  } catch (error) {
-    console.error('Failed to read configured application commission rates:', error);
-  }
+  const configuredGrabRate = Number(settings.grabCommission) || 0;
+  const configuredLinemanRate = Number(settings.linemanCommission) || 0;
   summary.appCommissions.grab.rate = summary.appCommissions.grab.sales > 0
     ? (summary.appCommissions.grab.amount / summary.appCommissions.grab.sales) * 100
     : configuredGrabRate;
@@ -208,8 +212,9 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   let qEmp = `SELECT tx_date,
     COALESCE(amount_minor, CAST(ROUND(amount * 100) AS INTEGER)) AS amount_minor,
     COALESCE(deductions_minor, CAST(ROUND(deductions * 100) AS INTEGER)) AS deductions_minor,
-    COALESCE(allowances_minor, CAST(ROUND(allowances * 100) AS INTEGER)) AS allowances_minor
-    FROM employee_transactions WHERE year_id = ? AND COALESCE(is_archived, 0) = 0`;
+    CASE WHEN amount = 0 AND notes = 'رصيد افتتاحي مرحل من السنة السابقة' THEN 0
+      ELSE COALESCE(allowances_minor, CAST(ROUND(allowances * 100) AS INTEGER)) END AS allowances_minor
+    FROM employee_transactions WHERE year_id = ? AND voided_at IS NULL`;
   let pEmp = [activeYearId];
   if (cashierName) { qEmp += " AND 1 = 0"; }
   if (startDate) { qEmp += " AND tx_date >= ?"; pEmp.push(startDate); }
@@ -217,7 +222,7 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   const empRows = await dbAll(qEmp, pEmp);
   empRows.forEach(r => {
     let d = r.tx_date;
-    let amt = r.amount || 0;
+    let amt = fromMinor(r.amount_minor);
     summary.totalSalaries += amt;
     summary.totalCashExpenses += amt;
     summary.totalCashOutflows += amt;
@@ -234,7 +239,7 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
     0
   );
   summary.totalAccruedAllowances = empRows.reduce(
-    (total, row) => total + (Number(row.allowances) || 0),
+    (total, row) => total + fromMinor(row.allowances_minor),
     0
   );
   summary.totalSalaryExpense += summary.totalAccruedBaseSalary + summary.totalAccruedAllowances;
@@ -244,7 +249,7 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
     });
   });
   empRows.forEach(row => {
-    const allowance = Number(row.allowances) || 0;
+    const allowance = fromMinor(row.allowances_minor);
     if (allowance > 0) addDaily(row.tx_date, 0, allowance, 0);
   });
   if (summary.totalSalaryExpense > 0) {
@@ -265,14 +270,15 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   // يخفض تكلفة المشتريات. الدفع اللاحق يسدد الالتزام ولا يكرر المصروف.
   let qPurchases = `SELECT tx_date, tx_type,
     COALESCE(amount_minor, CAST(ROUND(amount * 100) AS INTEGER)) AS amount_minor
-    FROM supplier_transactions WHERE tx_type IN ('له', 'خصم') AND year_id = ? AND COALESCE(is_archived, 0) = 0`;
+    FROM supplier_transactions WHERE tx_type IN ('له', 'خصم') AND year_id = ? AND voided_at IS NULL
+      AND COALESCE(notes, '') <> 'رصيد مرحل من السنة السابقة (دائن)'`;
   let pPurchases = [activeYearId];
   if (cashierName) { qPurchases += " AND 1 = 0"; }
   if (startDate) { qPurchases += " AND tx_date >= ?"; pPurchases.push(startDate); }
   if (endDate) { qPurchases += " AND tx_date <= ?"; pPurchases.push(endDate); }
   const purchRows = await dbAll(qPurchases, pPurchases);
   purchRows.forEach(r => {
-    const amount = Number(r.amount) || 0;
+    const amount = fromMinor(r.amount_minor);
     if (r.tx_type === 'له') {
       summary.totalSupplierInvoices += amount;
       summary.totalPurchases += amount;
@@ -291,7 +297,8 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   // 7. مدفوعات الموردين (Supplier Payments)
   let qSup = `SELECT tx_date,
     COALESCE(amount_minor, CAST(ROUND(amount * 100) AS INTEGER)) AS amount_minor
-    FROM supplier_transactions WHERE tx_type = 'عليه' AND year_id = ? AND COALESCE(is_archived, 0) = 0`;
+    FROM supplier_transactions WHERE tx_type = 'عليه' AND year_id = ? AND voided_at IS NULL
+      AND COALESCE(notes, '') <> 'رصيد مرحل من السنة السابقة (مدين)'`;
   let pSup = [activeYearId];
   if (cashierName) { qSup += " AND 1 = 0"; }
   if (startDate) { qSup += " AND tx_date >= ?"; pSup.push(startDate); }
@@ -299,7 +306,7 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   const supRows = await dbAll(qSup, pSup);
   supRows.forEach(r => {
     let d = r.tx_date;
-    let amt = r.amount || 0;
+    let amt = fromMinor(r.amount_minor);
     summary.totalSupplierPayments += amt;
     summary.totalPaidSupplierPurchases += amt;
     summary.totalCashExpenses += amt;
@@ -317,7 +324,7 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
         END
       ) / 100.0 AS balance
     FROM supplier_transactions
-    WHERE year_id = ? AND COALESCE(is_archived, 0) = 0
+    WHERE year_id = ? AND voided_at IS NULL
   `;
   let pDebt = [activeYearId];
   if (cashierName) { qDebt += " AND 1 = 0"; }
@@ -343,12 +350,14 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
   if (endDate) { qManualBank += ' AND tx_date <= ?'; pManualBank.push(endDate); }
   const manualBankRows = await dbAll(qManualBank, pManualBank);
   manualBankRows.forEach(row => {
-    const amount = Number(row.amount) || 0;
+    const amount = fromMinor(row.amount_minor);
     if (row.tx_type === 'Deposit' || row.tx_type === 'Receipt') {
       summary.totalCashInflows += amount;
+      cashMonth(row.tx_date).additionalInflows += amount;
     } else {
       summary.totalCashOutflows += amount;
       summary.totalNonOperatingCashOutflows += amount;
+      cashMonth(row.tx_date).additionalOutflows += amount;
       addDaily(row.tx_date, 0, 0, amount);
     }
   });
@@ -359,7 +368,14 @@ async function getFinancialSummary(startDate, endDate, yearId, cashierName) {
      summary.dailySales.push({ date: date, amount: dailyMap[date].sales });
      summary.dailyExpenses.push({ date: date, amount: dailyMap[date].accrualExpenses });
      summary.dailyCashOutflows.push({ date: date, amount: dailyMap[date].cashOutflows });
+     const month = cashMonth(date);
+     month.sales += dailyMap[date].sales;
+     month.paidExpenses += dailyMap[date].cashOutflows;
   });
+  for (const month of Object.values(summary.monthlyCash)) {
+    month.paidExpenses -= month.additionalOutflows;
+    month.net = month.sales + month.additionalInflows - month.paidExpenses - month.additionalOutflows;
+  }
 
   // قائمة الدخل على أساس الاستحقاق.
   summary.netProfit = summary.totalSales - (summary.totalExpenses + summary.totalSalaryExpense + summary.totalPurchases);

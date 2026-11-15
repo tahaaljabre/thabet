@@ -1,4 +1,5 @@
 const { ipcMain } = require('electron');
+const { requireAuth } = require('../auth.helper');
 const {
   getCurrentAppVersion,
   checkForAppUpdates,
@@ -14,9 +15,9 @@ function registerUpdaterHandlers(mainWindow) {
     return await checkForAppUpdates();
   });
 
-  ipcMain.handle('download-and-install-update', async (_event, payload = {}) => {
+  ipcMain.handle('download-and-install-update', requireAuth({ role: 'manager' }, async (_event, payload = {}) => {
     return await downloadAndInstallAppUpdate(mainWindow, payload.fileId || null, payload.version || null);
-  });
+  }));
 }
 
 module.exports = { registerUpdaterHandlers };

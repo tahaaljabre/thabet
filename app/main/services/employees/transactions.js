@@ -5,24 +5,28 @@ const { withTransaction } = require('../database/transaction');
 
 async function getEmployeeTransactions(empId, yearId) {
   if (yearId !== undefined && yearId !== null) {
-    return await dbAll("SELECT * FROM employee_transactions WHERE employee_id=? AND year_id=? AND COALESCE(is_archived, 0) = 0 ORDER BY tx_date DESC, created_at DESC", [empId, yearId]);
+    return await dbAll("SELECT * FROM employee_transactions WHERE employee_id=? AND year_id=? AND voided_at IS NULL ORDER BY tx_date DESC, created_at DESC", [empId, yearId]);
   }
-  return await dbAll("SELECT * FROM employee_transactions WHERE employee_id=? AND COALESCE(is_archived, 0) = 0 ORDER BY tx_date DESC, created_at DESC", [empId]);
+  return await dbAll("SELECT * FROM employee_transactions WHERE employee_id=? AND voided_at IS NULL ORDER BY tx_date DESC, created_at DESC", [empId]);
 }
 
 async function getEmployeeTransactionById(id) {
-  return await dbGet("SELECT * FROM employee_transactions WHERE id=? AND COALESCE(is_archived, 0) = 0", [id]);
+  return await dbGet("SELECT * FROM employee_transactions WHERE id=? AND voided_at IS NULL", [id]);
 }
 
 async function saveEmployeeTransaction(tx) {
   const yearId = tx.year_id || 1;
-  await assertAccountingDateOpen(yearId, tx.tx_date);
-  if (tx.id) {
-    const previousTx = await dbGet('SELECT tx_date, year_id FROM employee_transactions WHERE id = ?', [tx.id]);
-    if (previousTx) await assertAccountingDateOpen(previousTx.year_id, previousTx.tx_date);
-  }
-  
   return withTransaction(async () => {
+    await assertAccountingDateOpen(yearId, tx.tx_date);
+    const previous = tx.id ? await dbGet('SELECT * FROM employee_transactions WHERE id = ?', [tx.id]) : null;
+    if (tx.id && (!previous || previous.voided_at || Number(previous.year_id) !== Number(yearId)
+        || Number(previous.employee_id) !== Number(tx.employee_id))) {
+      throw new Error('FIN_TRANSACTION_NOT_EDITABLE');
+    }
+    if (previous) await assertAccountingDateOpen(yearId, previous.tx_date);
+    const owner = await dbGet('SELECT id FROM employees WHERE id = ? AND year_id = ?', [tx.employee_id, yearId]);
+    if (!owner) throw new Error('ERR_ACCOUNT_YEAR_MISMATCH');
+    if (previous) await accounting.reverseSourceEntries(yearId, 'employee', previous.id, previous.tx_date);
     let vault = await dbGet("SELECT id FROM BankAccounts WHERE is_cash_vault = 1 AND year_id = ? LIMIT 1", [yearId]);
     if (!vault) {
       const ins = await dbRun(
@@ -34,7 +38,8 @@ async function saveEmployeeTransaction(tx) {
     let finalAccountId = vault ? vault.id : null;
     if (tx.account_id && tx.account_id !== 'cash') {
       const chosenBank = await dbGet('SELECT id FROM BankAccounts WHERE id = ? AND year_id = ?', [tx.account_id, yearId]);
-      if (chosenBank) finalAccountId = chosenBank.id;
+      if (!chosenBank) throw new Error('FIN_BANK_ACCOUNT_INVALID');
+      finalAccountId = chosenBank.id;
     }
     
     let txId = tx.id;
@@ -56,8 +61,8 @@ async function saveEmployeeTransaction(tx) {
     await dbRun(
       `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
        voided_by = ?, void_reason = 'استبدال حركة الموظف بعد التعديل'
-       WHERE reference_type = 'employee' AND reference_id = ? AND COALESCE(is_voided, 0) = 0`,
-      [getActiveUser(), txId]
+       WHERE reference_type = 'employee' AND reference_id = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0`,
+      [getActiveUser(), txId, yearId]
     );
     if (finalAccountId && tx.amount > 0) {
       await dbRun(
@@ -107,14 +112,14 @@ async function saveEmployeeTransaction(tx) {
       });
     }
     return txId;
-  });
+  }, { immediate: true });
 }
 
 async function deleteEmployeeTransaction(id) {
-  const tx = await dbGet('SELECT * FROM employee_transactions WHERE id = ?', [id]);
-  if (tx) await assertAccountingDateOpen(tx.year_id, tx.tx_date);
-  
   return withTransaction(async () => {
+    const tx = await dbGet('SELECT * FROM employee_transactions WHERE id = ? AND voided_at IS NULL', [id]);
+    if (!tx) return true;
+    await assertAccountingDateOpen(tx.year_id, tx.tx_date);
     let details = `إلغاء حركة موظف بقيمة ${tx ? tx.amount : 0}`;
     if (tx) {
       const empRow = await dbGet('SELECT name FROM employees WHERE id = ?', [tx.employee_id]);
@@ -128,17 +133,17 @@ async function deleteEmployeeTransaction(id) {
     await dbRun(
       `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
        voided_by = ?, void_reason = ?
-       WHERE reference_type = 'employee' AND reference_id = ? AND COALESCE(is_voided, 0) = 0`,
-      [getActiveUser(), details, id]
+       WHERE reference_type = 'employee' AND reference_id = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0`,
+      [getActiveUser(), details, id, tx.year_id]
     );
     await dbRun(
       `UPDATE employee_transactions SET is_archived = 1, voided_at = CURRENT_TIMESTAMP,
-       voided_by = ?, void_reason = ? WHERE id = ? AND COALESCE(is_archived, 0) = 0`,
+       voided_by = ?, void_reason = ? WHERE id = ? AND voided_at IS NULL`,
       [getActiveUser(), details, id]
     );
     await logActivity('CANCEL', 'employee_transactions', id, details, null, tx ? tx.year_id : 1);
     return true;
-  });
+  }, { immediate: true });
 }
 
 module.exports = { getEmployeeTransactions, getEmployeeTransactionById, saveEmployeeTransaction, deleteEmployeeTransaction };

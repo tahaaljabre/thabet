@@ -6,16 +6,9 @@ async function printVaultDetailed() {
   const reportDir = isEn ? 'ltr' : 'rtl';
   const textStart = isEn ? 'left' : 'right';
   const textEnd = isEn ? 'right' : 'left';
-  const defaultChannels = [
-    { key: 'kbank', nameAr: 'بطاقات KBank', nameEn: 'KBank Cards' },
-    { key: 'grab', nameAr: 'جراب فود', nameEn: 'GrabFood' },
-    { key: 'lineman', nameAr: 'لاين مان', nameEn: 'LineMan' },
-    { key: 'krungsri', nameAr: 'كرونغسري أونلاين', nameEn: 'Krungsri Online' }
-  ];
-  const activeChannels = (Array.isArray(window.appSettings?.salesChannels) ? window.appSettings.salesChannels : defaultChannels)
-    .filter(channel => !channel.deleted && channel.active !== false);
+  const reportChannels = getVaultReportChannels(vaultData);
   const channelAmount = (report, key) => Number.parseFloat(Object.hasOwn(report, key) ? report[key] : report.channel_sales?.[key]) || 0;
-  const onlineForReport = report => activeChannels.reduce((sum, channel) => sum + channelAmount(report, channel.key), 0);
+  const onlineForReport = report => reportChannels.reduce((sum, channel) => sum + channelAmount(report, channel.key), 0);
   const printChannelName = channel => (isEn ? channel.nameEn : channel.nameAr) || channel.nameEn || channel.nameAr || channel.key;
   
   let daysHtml = ''; 
@@ -84,7 +77,7 @@ async function printVaultDetailed() {
 
     dayReports.forEach((r, idx) => {
       const cash = parseFloat(r.cash_sales) || 0;
-      const channelRows = activeChannels.map(channel => ({ name: printChannelName(channel), amount: channelAmount(r, channel.key) }));
+      const channelRows = reportChannels.map(channel => ({ name: printChannelName(channel), amount: channelAmount(r, channel.key) }));
       const online = channelRows.reduce((sum, channel) => sum + channel.amount, 0);
       const total = cash + online;
       const actual = parseFloat(r.cashier_actual) || 0;

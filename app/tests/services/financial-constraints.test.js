@@ -1,10 +1,11 @@
 const { dbAll, dbRun, closeDatabase, waitForDatabaseReady } = require('../../main/services/database');
-const { getBankAccountsWithBalance } = require('../../main/services/banks.service');
+const { getBankAccountsWithBalance, initializeMissingCashVaults } = require('../../main/services/banks.service');
 const { saveClosingPartners } = require('../../main/services/system/financial-years');
 
 describe('Financial database constraints', () => {
   beforeAll(async () => {
     await waitForDatabaseReady();
+    await initializeMissingCashVaults();
   });
 
   afterAll(async () => {

@@ -11,6 +11,7 @@ async function getDetailedEmployeeStatement(empId, startDate, endDate, yearId) {
     WHERE e.id = ?
   `, [empId]);
   if (!emp) throw new Error("الموظف غير موجود");
+  if (yearId != null && Number(yearId) !== Number(emp.year_id)) throw new Error('ERR_ACCOUNT_YEAR_MISMATCH');
 
   const effectiveYearId = yearId || emp.year_id || 1;
   const history = await dbAll("SELECT * FROM employee_salary_history WHERE employee_id=?", [empId]);
@@ -23,7 +24,7 @@ async function getDetailedEmployeeStatement(empId, startDate, endDate, yearId) {
 
   if (emp.is_archived && !emp.archived_at && archivePeriods.length === 0) {
     const lastTxRow = await dbGet(
-      'SELECT MAX(tx_date) AS max_tx_date FROM employee_transactions WHERE employee_id=? AND COALESCE(is_archived, 0) = 0',
+      'SELECT MAX(tx_date) AS max_tx_date FROM employee_transactions WHERE employee_id=? AND voided_at IS NULL',
       [empId]
     );
     const fallbackArchivedAt = lastTxRow?.max_tx_date || emp.monthly_accrual_start_date || getLocalDateString();
@@ -49,7 +50,7 @@ async function getDetailedEmployeeStatement(empId, startDate, endDate, yearId) {
         ) / 100.0 as totalDeductions,
         SUM(COALESCE(allowances_minor, CAST(ROUND(allowances * 100) AS INTEGER))) / 100.0 as totalAllowances
       FROM employee_transactions 
-      WHERE employee_id=? AND tx_date < ? AND COALESCE(is_archived, 0) = 0 AND year_id = ?
+      WHERE employee_id=? AND tx_date < ? AND voided_at IS NULL AND year_id = ?
     `, [empId, startDate, effectiveYearId]);
     openingDeductions = (openingRows[0] && openingRows[0].totalDeductions) || 0;
     openingAllowances = (openingRows[0] && openingRows[0].totalAllowances) || 0;
@@ -61,7 +62,7 @@ async function getDetailedEmployeeStatement(empId, startDate, endDate, yearId) {
   }
   
   // 2. Fetch Period Transactions
-  let qTx = "SELECT * FROM employee_transactions WHERE employee_id=? AND COALESCE(is_archived, 0) = 0 AND year_id = ?";
+  let qTx = "SELECT * FROM employee_transactions WHERE employee_id=? AND voided_at IS NULL AND year_id = ?";
   let pTx = [empId, effectiveYearId];
   if (startDate) { qTx += " AND tx_date >= ?"; pTx.push(startDate); }
   if (endDate) { qTx += " AND tx_date <= ?"; pTx.push(endDate); }
@@ -130,7 +131,7 @@ async function getAllEmployeesStatement(startDate, endDate, yearId, categoryFilt
         COALESCE(deductions_minor, CAST(ROUND(deductions * 100) AS INTEGER)) AS deductions_minor,
         COALESCE(allowances_minor, CAST(ROUND(allowances * 100) AS INTEGER)) AS allowances_minor
       FROM employee_transactions
-      WHERE year_id=? AND COALESCE(is_archived, 0)=0`, [yearId]),
+      WHERE year_id=? AND voided_at IS NULL`, [yearId]),
     dbAll(`SELECT p.employee_id, p.archived_at, p.restored_at
       FROM employee_archive_periods p
       JOIN employees e ON e.id=p.employee_id

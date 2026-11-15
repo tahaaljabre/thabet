@@ -10,18 +10,14 @@ async function resolveValidYearId(yearId) {
     return activeYear ? activeYear.YearID : 1;
   }
   const exists = await dbGet('SELECT YearID FROM FinancialYears WHERE YearID = ?', [targetYearId]);
-  if (!exists) {
-    const fallbackYear = await dbGet('SELECT YearID FROM FinancialYears WHERE IsClosed = 0 ORDER BY YearID DESC LIMIT 1')
-      || await dbGet('SELECT YearID FROM FinancialYears ORDER BY YearID DESC LIMIT 1');
-    return fallbackYear ? fallbackYear.YearID : 1;
-  }
+  if (!exists) throw new Error('ERR_FINANCIAL_YEAR_INVALID');
   return targetYearId;
 }
 
 // Closing Calculations
-async function calculateClosingFigures(yearId) {
+async function calculateClosingFigures(yearId, endDate) {
   const validYearId = await resolveValidYearId(yearId);
-  const summary = await getFinancialSummary(null, null, validYearId);
+  const summary = await getFinancialSummary(null, endDate, validYearId);
   const roundMoney = value => Math.round(((Number(value) || 0) + Number.EPSILON) * 100) / 100;
 
   const totalSales = roundMoney(summary.totalSales);
@@ -44,12 +40,14 @@ async function calculateClosingFigures(yearId) {
 
   const cashWithdrawals = await dbAll(`SELECT partner_name,
     SUM(COALESCE(amount_minor, CAST(ROUND(amount * 100) AS INTEGER))) / 100.0 AS total
-    FROM CashGeneralVouchers WHERE year_id = ? AND category = 'Partner Withdrawal'
-    GROUP BY partner_name`, [validYearId]);
+    FROM CashGeneralVouchers WHERE year_id = ? AND category = 'Partner Withdrawal' AND COALESCE(is_voided, 0) = 0
+    AND (? IS NULL OR voucher_date <= ?) GROUP BY partner_name`, [validYearId, endDate ?? null, endDate ?? null]);
   const bankWithdrawals = await dbAll(`SELECT partner_name,
     SUM(COALESCE(amount_minor, CAST(ROUND(amount * 100) AS INTEGER))) / 100.0 AS total
     FROM BankTransactions WHERE year_id = ? AND tx_type = 'Payment'
-      AND description LIKE '%Partner Withdrawal%' GROUP BY partner_name`, [validYearId]);
+      AND reference_type IS NULL AND COALESCE(is_voided, 0) = 0
+      AND description LIKE '%Partner Withdrawal%' AND (? IS NULL OR tx_date <= ?)
+      GROUP BY partner_name`, [validYearId, endDate ?? null, endDate ?? null]);
   
   const mergedMap = {};
   cashWithdrawals.forEach(w => { if(w.partner_name) mergedMap[w.partner_name] = (mergedMap[w.partner_name] || 0) + w.total; });
@@ -57,7 +55,7 @@ async function calculateClosingFigures(yearId) {
   
   const withdrawals = Object.keys(mergedMap).map(k => ({ partner_name: k, total: mergedMap[k] }));
 
-  const bankBalances = await getBankAccountsWithBalance(validYearId);
+  const bankBalances = await getBankAccountsWithBalance(validYearId, endDate);
 
   return {
     totalSales,

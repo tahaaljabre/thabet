@@ -2,6 +2,7 @@ import { fetchReportByVoucherNumber, fetchCashierReports, removeDailyReport } fr
 import { showToast } from '../../core/notifications.js';
 import { showConfirm } from '../../components/modal.js';
 import * as ui from './ui.js';
+import { renderSalesChannels } from './channels.js';
 import { state, globals, updateState } from './state.js';
 
 export async function handleVoucherSearch() {
@@ -9,15 +10,21 @@ export async function handleVoucherSearch() {
   if (!searchInput || !searchInput.value) return;
   const voucherNum = parseInt(searchInput.value, 10);
   if (isNaN(voucherNum)) return;
+  const yearId = globals.currentYearId;
+  const cashierSelect = document.getElementById('select-report-cashier');
+  const initialCashier = cashierSelect?.value;
+  const initialDate = globals.currentSelectedDate;
   
   try {
-    const report = await fetchReportByVoucherNumber(voucherNum, globals.currentYearId);
+    const report = await fetchReportByVoucherNumber(voucherNum, yearId);
+    if (yearId !== globals.currentYearId || initialCashier !== cashierSelect?.value
+        || initialDate !== globals.currentSelectedDate || voucherNum !== parseInt(searchInput.value, 10)) return;
     if (report && report.success === false) {
       showToast(report.error || t('voucher_fetch_error'), 'error');
       return;
     }
     if (report) {
-      updateState(report);
+      updateState({ ...report, year_id: yearId });
       globals.currentSelectedDate = report.reportDate;
       const dateInput = document.getElementById('input-report-date');
       if (dateInput) dateInput.value = report.reportDate;
@@ -32,7 +39,8 @@ export async function handleVoucherSearch() {
       if (select) select.value = report.cashierName;
       
       ui.updateFormInputs(state);
-      ui.renderLockState(state.isClosed === 1);
+      renderSalesChannels(globals.appSettings, state.channelSales || {});
+      ui.renderLockState(Boolean(state.isClosed));
       await loadCashierReports();
       showToast(t('voucher_found'), 'success');
     } else {
@@ -99,6 +107,7 @@ export async function handleDeleteDailyReport(reportDate, cashierName, loadState
       const res = await removeDailyReport(reportDate, cashierName, globals.currentYearId);
       if (res && res.success) {
         showToast(t('movement_deleted'), 'success');
+        void window.api?.notifyDataChanged?.({ type: 'sales', yearId: globals.currentYearId }).catch(console.error);
         
         try {
           if (globals.currentSelectedDate === reportDate) {

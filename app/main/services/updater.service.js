@@ -2,11 +2,30 @@ const { app } = require('electron');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
+const { promisify } = require('node:util');
+const { dbRun } = require('./database');
 
 const DRIVE_FOLDER_ID = '1bfQtvGAJkrcCxvxFEmopCYwJ8OaeWywT';
 const DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${DRIVE_FOLDER_ID}?usp=sharing`;
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+async function verifyInstallerSignature(installerPath) {
+  if (process.platform !== 'win32' || !app.isPackaged) throw new Error('UPDATE_SIGNATURE_REQUIRED');
+  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const { stdout } = await promisify(execFile)(powershell, [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+    '$current = Get-AuthenticodeSignature -LiteralPath $env:THABIT_CURRENT_APP; ' +
+    '$next = Get-AuthenticodeSignature -LiteralPath $env:THABIT_DOWNLOADED_UPDATE; ' +
+    'if ($current.Status -eq "Valid" -and $next.Status -eq "Valid" -and ' +
+    '$current.SignerCertificate.Thumbprint -eq $next.SignerCertificate.Thumbprint) { "VERIFIED" }'
+  ], {
+    windowsHide: true,
+    timeout: 30000,
+    env: { ...process.env, THABIT_CURRENT_APP: process.execPath, THABIT_DOWNLOADED_UPDATE: installerPath }
+  });
+  if (stdout.trim() !== 'VERIFIED') throw new Error('UPDATE_SIGNATURE_REQUIRED');
+}
 
 function getCurrentAppVersion() {
   try {
@@ -359,17 +378,14 @@ function downloadDriveFileToPath(fileId, destPath, onProgress) {
 }
 
 async function downloadAndInstallAppUpdate(mainWindow, targetFileId = null, targetVersion = null) {
-  let fileId = targetFileId;
-  let version = targetVersion;
-
-  if (!fileId) {
-    const check = await checkForAppUpdates();
-    if (!check.fileId) {
-      throw new Error('لم يتم العثور على ملف تثبيت (.exe) داخل مجلد التحديثات في جوجل درايف');
-    }
-    fileId = check.fileId;
-    version = check.latestVersion || 'latest';
+  const check = await checkForAppUpdates();
+  if (!check.success || !check.updateAvailable || !check.fileId || !check.latestVersion) {
+    throw new Error('No verified newer installer is available.');
   }
+  if (targetFileId && targetFileId !== check.fileId) throw new Error('The selected update has changed. Check for updates again.');
+  if (targetVersion && compareVersions(targetVersion, check.latestVersion) !== 0) throw new Error('The selected update version has changed. Check for updates again.');
+  const fileId = check.fileId;
+  const version = check.latestVersion;
 
   const tempDir = app.getPath('temp');
   const safeVersion = String(version || 'latest').replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -381,7 +397,26 @@ async function downloadAndInstallAppUpdate(mainWindow, targetFileId = null, targ
     }
   };
 
-  await downloadDriveFileToPath(fileId, destPath, sendProgress);
+  try {
+    await downloadDriveFileToPath(fileId, destPath, sendProgress);
+    await verifyInstallerSignature(destPath);
+  } catch (error) {
+    await fs.promises.rm(destPath, { force: true }).catch(() => {});
+    throw error;
+  }
+
+  const safetyDir = path.join(app.getPath('userData'), 'update-safety');
+  fs.mkdirSync(safetyDir, { recursive: true });
+  const backupPath = path.join(safetyDir, `before_update_${getCurrentAppVersion()}_${Date.now()}.sqlite`);
+  const escapedBackupPath = backupPath.replace(/'/g, "''");
+  await dbRun(`VACUUM INTO '${escapedBackupPath}'`);
+  const header = Buffer.alloc(16);
+  const descriptor = fs.openSync(backupPath, 'r');
+  try { fs.readSync(descriptor, header, 0, 16, 0); }
+  finally { fs.closeSync(descriptor); }
+  if (header.toString('utf8', 0, 15) !== 'SQLite format 3') {
+    throw new Error('The pre-update database backup could not be verified.');
+  }
 
   const child = spawn(destPath, ['--updated'], {
     detached: true,
@@ -396,6 +431,7 @@ async function downloadAndInstallAppUpdate(mainWindow, targetFileId = null, targ
   return {
     success: true,
     installerPath: destPath,
+    safetyBackupPath: backupPath,
     version
   };
 }

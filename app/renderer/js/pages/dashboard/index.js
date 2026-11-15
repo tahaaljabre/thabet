@@ -14,9 +14,13 @@ async function loadDashboardData() {
     }
   const startDate = document.getElementById('dash-start-date').value;
   const endDate = document.getElementById('dash-end-date').value;
+  if (startDate && endDate && startDate > endDate) {
+    alert(t('dashboard_invalid_date_range'));
+    return;
+  }
   const activeYearId = window.currentYearId || 1;
   const res = await window.api.getDashboardStats(startDate, endDate, activeYearId, '');
-  if (loadSequence !== dashboardLoadSequence) return;
+  if (loadSequence !== dashboardLoadSequence || Number(activeYearId) !== Number(window.currentYearId || 1)) return;
   if (!res.success) {
     alert(`${t('dashboard_load_error')}: ${res.error}`);
     console.error('Error loading dashboard stats:', res.error);
@@ -53,11 +57,14 @@ async function loadDashboardData() {
   }
   const totalCommissions = stats.totalAppCommissions || 0;
   const commissionsEl = document.getElementById('dash-val-app-commissions');
-  if (commissionsEl) commissionsEl.textContent = (window.appSettings?.currency || '') + totalCommissions.toLocaleString('en-US', {minimumFractionDigits: 2});
+  if (commissionsEl) {
+    commissionsEl.closest('.dash-card').style.display = totalCommissions === 0 ? 'none' : '';
+    setMoney('dash-val-app-commissions', totalCommissions);
+  }
 
   renderDashboardCharts(stats);
-  await loadAccountingLedger(startDate, endDate, activeYearId);
-  await loadFinancialIntegrity(activeYearId);
+  await loadAccountingLedger(startDate, endDate, activeYearId, loadSequence);
+  if (loadSequence === dashboardLoadSequence) await loadFinancialIntegrity(activeYearId);
 
   } catch (error) {
     console.error('Dashboard loading failed:', error);
@@ -93,6 +100,7 @@ function renderIntegrityResult(result) {
 async function loadFinancialIntegrity(yearId) {
   if (!window.api?.getFinancialIntegrityHistory) return;
   const history = await window.api.getFinancialIntegrityHistory(yearId);
+  if (Number(yearId) !== Number(window.currentYearId || 1)) return;
   const body = document.getElementById('integrity-history-body');
   if (history[0]) {
     const latest = { ...history[0], findings: JSON.parse(history[0].findings_json || '[]') };
@@ -115,9 +123,11 @@ async function loadFinancialIntegrity(yearId) {
     button.addEventListener('click', async () => {
       button.disabled = true;
       try {
-        const result = await window.api.runFinancialIntegrityCheck(yearId, dateInput?.value);
+        const activeYearId = window.currentYearId || 1;
+        const result = await window.api.runFinancialIntegrityCheck(activeYearId, dateInput?.value);
+        if (Number(activeYearId) !== Number(window.currentYearId || 1)) return;
         renderIntegrityResult(result);
-        await loadFinancialIntegrity(yearId);
+        await loadFinancialIntegrity(activeYearId);
       } catch (error) {
         alert(`${t('integrity_run_failed')}: ${error.message || error}`);
       } finally {
@@ -134,11 +144,12 @@ function dashboardMoneyFromMinor(value) {
   });
 }
 
-async function loadAccountingLedger(startDate, endDate, yearId) {
+async function loadAccountingLedger(startDate, endDate, yearId, loadSequence) {
   const [trialBalance, ledgerRows] = await Promise.all([
     window.api.getTrialBalance({ yearId, startDate, endDate }),
     window.api.getGeneralLedger({ yearId, startDate, endDate })
   ]);
+  if (loadSequence !== dashboardLoadSequence || Number(yearId) !== Number(window.currentYearId || 1)) return;
   const trialBody = document.getElementById('trial-balance-body');
   if (trialBody) {
     const visibleRows = trialBalance.rows.filter(row => row.debit_minor || row.credit_minor);
@@ -187,8 +198,8 @@ async function loadAccountingLedger(startDate, endDate, yearId) {
 const originalSwitchTabDash = window.switchTab;
 if (typeof originalSwitchTabDash === 'function' && !window.dashboardHooked) {
   window.dashboardHooked = true;
-  window.switchTab = async function(tabId) {
-    originalSwitchTabDash(tabId);
+  window.switchTab = async function(tabId, extra) {
+    await originalSwitchTabDash(tabId, extra);
     if (tabId === 'dashboard') {
       const today = new Date();
       const firstDay = new Date(today.getFullYear(), today.getMonth(), 1);

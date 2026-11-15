@@ -34,6 +34,12 @@
         <div><strong data-i18n="home_dashboard_title">لوحة التحكم الرئيسية</strong><span data-i18n="home_dashboard_hint">نظرة شاملة على أداء المطعم لليوم المحدد</span></div>
         <button type="button" class="home-alert-settings" onclick="openHomeAlertSettings()" data-i18n-title="home_alert_settings" title="ضبط حد تنبيه الصندوق">⚙️</button>
         <button type="button" class="home-customize-button" onclick="openHomeCustomization()" data-i18n="home_customize_button">تخصيص الشاشة</button>
+        <div class="home-date-row">
+          <label for="home-report-date" data-i18n="home_report_date"></label>
+          <input type="date" id="home-report-date" dir="ltr" required>
+          <button type="button" id="home-date-today" data-i18n="home_date_today"></button>
+          <span id="home-date-status" role="status"></span>
+        </div>
         <div class="home-alerts" id="home-alerts" aria-live="polite" hidden></div>
       </div>
       <section class="home-action-center" aria-labelledby="home-action-title">
@@ -147,7 +153,7 @@
 
     <div class="home-detail-grid">
       <section class="home-detail-card" data-home-panel="activity">
-        <div class="home-detail-heading"><strong data-i18n="home_recent_activity">آخر الحركات</strong><button type="button" onclick="refreshHomeActivity(true)" data-i18n="dashboard_refresh">تحديث</button></div>
+        <div class="home-detail-heading"><strong data-i18n="home_day_activity"></strong><button type="button" onclick="refreshHomeActivity(true)" data-i18n="dashboard_refresh">تحديث</button></div>
         <div id="home-activity-list" class="home-activity-list" aria-live="polite" data-i18n="loading">جاري التحميل...</div>
       </section>
       <section class="home-detail-card" data-home-panel="closing">
@@ -179,6 +185,7 @@
 
     <!-- Tabs -->
     <div class="tabs luxury-dock-grid" id="main-tabs-nav">
+      <button class="tab-btn" onclick="switchTab('independent-daily')" data-icon="📋" data-i18n="idr_title"></button>
       <button class="tab-btn" onclick="switchTab('sales')" data-icon="💰" data-shortcut="Ctrl+1" data-i18n="menu_customers">المبيعات</button>
       <button class="tab-btn" onclick="switchTab('purchases')" data-icon="🛒" data-shortcut="Ctrl+2" data-i18n="menu_purchases">مشتريات</button>
       <button class="tab-btn" onclick="switchTab('suppliers')" data-icon="🚚" data-shortcut="Ctrl+3" data-i18n="menu_suppliers">الموردين</button>
@@ -699,7 +706,7 @@
   <script src="renderer/js/core/event-bus.js"></script>
   <script src="renderer/js/core/ui-helpers.js"></script>
   <script src="renderer/js/core/init.js"></script>
-  <script src="renderer/js/core/home-dashboard.js"></script>
+  <script type="module" src="renderer/js/core/home-dashboard.js"></script>
   <script src="renderer/js/core/print-engine/full-report.js"></script>
   <script src="renderer/js/core/print-engine/voucher-data.js"></script>
   <script src="renderer/js/core/print-engine/voucher-templates.js"></script>

@@ -30,7 +30,10 @@ async function runFinancialIntegrityCheck(yearId, options = {}) {
        COALESCE(d.kbank_minor, ROUND(d.kbank*100), 0) +
        COALESCE(d.grab_minor, ROUND(d.grab*100), 0) +
        COALESCE(d.lineman_minor, ROUND(d.lineman*100), 0) +
-       COALESCE(d.krungsri_minor, ROUND(d.krungsri*100), 0) AS source_minor,
+       COALESCE(d.krungsri_minor, ROUND(d.krungsri*100), 0) +
+       COALESCE((SELECT SUM(COALESCE(c.amount_minor, ROUND(c.amount*100)))
+         FROM DailyReportChannelSales c WHERE c.year_id=d.year_id AND c.report_date=d.report_date
+           AND c.cashier_name=d.cashier_name), 0) AS source_minor,
        COALESCE((
          SELECT SUM(jl.debit_minor) FROM JournalEntries je
          JOIN JournalLines jl ON jl.entry_id=je.id
@@ -69,8 +72,10 @@ async function runFinancialIntegrityCheck(yearId, options = {}) {
        AND COALESCE(b.reference_type,'') NOT IN ('expense','commission')
        AND NOT EXISTS (
          SELECT 1 FROM JournalEntries je
-         WHERE je.year_id=b.year_id AND je.source_type='bank'
-           AND je.source_key=CAST(b.id AS TEXT) AND je.status='posted'
+         WHERE je.year_id=b.year_id
+           AND ((je.source_type='bank' AND je.source_key=CAST(b.id AS TEXT))
+             OR (je.source_type=b.reference_type AND je.source_key=CAST(b.reference_id AS TEXT)))
+           AND je.status='posted'
            AND je.reversed_by_entry_id IS NULL
        )`,
     [yearId, checkDate]
@@ -88,7 +93,7 @@ async function runFinancialIntegrityCheck(yearId, options = {}) {
 
   const invalidVat = await dbAll(
     `SELECT report_date, cashier_name, net_sales_minor, vat_minor
-     FROM daily_reports
+     FROM daily_reports d
      WHERE year_id=? AND report_date<=? AND COALESCE(is_voided,0)=0
        AND vat_minor IS NOT NULL AND net_sales_minor IS NOT NULL
        AND net_sales_minor + vat_minor <> (
@@ -96,7 +101,10 @@ async function runFinancialIntegrityCheck(yearId, options = {}) {
          COALESCE(kbank_minor, ROUND(kbank*100), 0) +
          COALESCE(grab_minor, ROUND(grab*100), 0) +
          COALESCE(lineman_minor, ROUND(lineman*100), 0) +
-         COALESCE(krungsri_minor, ROUND(krungsri*100), 0)
+         COALESCE(krungsri_minor, ROUND(krungsri*100), 0) +
+         COALESCE((SELECT SUM(COALESCE(c.amount_minor, ROUND(c.amount*100)))
+           FROM DailyReportChannelSales c WHERE c.year_id=d.year_id AND c.report_date=d.report_date
+             AND c.cashier_name=d.cashier_name), 0)
        )`,
     [yearId, checkDate]
   );

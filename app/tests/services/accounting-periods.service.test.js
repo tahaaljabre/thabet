@@ -184,4 +184,28 @@ describe('Monthly accounting periods', () => {
       [bankTx.lastID]
     )).rejects.toThrow('FIN_ACCOUNTING_PERIOD_CLOSED');
   });
+
+  it('rolls back an incomplete closing and carries a confirmed bank balance to January 1 once', async () => {
+    const { closeFinancialYear, reopenFinancialYear } = require('../../main/services/system/financial-years');
+    const { getClosingReport } = require('../../main/services/system/closing');
+    await waitForDatabaseReady();
+    await dbRun('UPDATE FinancialYears SET IsClosed = 1');
+    const inserted = await dbRun("INSERT INTO FinancialYears (YearName, IsClosed) VALUES ('2040', 0)");
+    const id = inserted.lastID;
+    const partners = [{ name: 'Annual Partner', percentage: 100 }];
+    await expect(closeFinancialYear(id, '2041', partners)).rejects.toThrow('FIN_ALL_MONTHS_MUST_BE_CLOSED');
+    expect(await getClosingReport(id)).toBeFalsy();
+    await getAccountingPeriods(id);
+    await dbRun("UPDATE AccountingPeriods SET status = 'closed' WHERE year_id = ?", [id]);
+    await dbRun(
+      "INSERT INTO BankAccounts (bank_name, opening_balance, start_date, year_id) VALUES ('Annual Bank', 123.45, '2040-01-01', ?)",
+      [id]
+    );
+    const result = await closeFinancialYear(id, '2041', partners);
+    expect((await getClosingReport(id)).closing_date).toBe('2040-12-31');
+    const carried = await dbGet("SELECT opening_balance, start_date FROM BankAccounts WHERE year_id = ? AND bank_name = 'Annual Bank'", [result.newYearId]);
+    expect(carried).toMatchObject({ opening_balance: 123.45, start_date: '2041-01-01' });
+    await expect(closeFinancialYear(id, '2041', partners)).rejects.toThrow('FIN_YEAR_CLOSED');
+    await expect(reopenFinancialYear(id)).rejects.toThrow('FIN_YEAR_REOPEN_HAS_SUCCESSOR');
+  });
 });

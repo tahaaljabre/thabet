@@ -40,7 +40,7 @@ describe('System user security helpers', () => {
 
     expect(resolveWindowSession(101).role).toBe('cashier');
     expect(getWindowSession(202)).toBeNull();
-    expect(resolveWindowSession(202).role).toBe('manager');
+    expect(resolveWindowSession(202).role).toBeNull();
 
     copyWindowSession(101, 202);
     expect(resolveWindowSession(202).role).toBe('cashier');
@@ -48,6 +48,7 @@ describe('System user security helpers', () => {
 
     clearWindowSession(202);
     expect(getWindowSession(202)).toBeNull();
+    expect(resolveWindowSession(202).role).toBeNull();
     clearAllWindowSessions();
   });
 

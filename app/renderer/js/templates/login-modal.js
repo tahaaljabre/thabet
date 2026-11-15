@@ -22,23 +22,25 @@
         <p id="login-desc" style="margin-bottom:25px; color:var(--muted); font-size:14px;"></p>
 
         <div style="margin-bottom:15px; text-align:right;">
-          <label style="display:block; margin-bottom:5px; font-size:14px; color:var(--muted);" data-i18n="username">اسم المستخدم</label>
-          <input type="text" id="login-username" class="form-control" placeholder="أدخل اسم المستخدم" autocomplete="username" style="width:100%; box-sizing:border-box;">
+          <label for="login-user-select" id="login-user-label" style="display:block; margin-bottom:5px; font-size:14px; color:var(--muted);" data-i18n="username"></label>
+          <select id="login-user-select" class="form-control" autocomplete="username" style="width:100%; box-sizing:border-box;" disabled></select>
+          <input type="text" id="login-username" class="form-control" autocomplete="username" style="width:100%; box-sizing:border-box;" hidden>
         </div>
 
         <div style="margin-bottom:15px; text-align:right;">
-          <label style="display:block; margin-bottom:5px; font-size:14px; color:var(--muted);">السنة المالية</label>
+          <label for="login-year-select" style="display:block; margin-bottom:5px; font-size:14px; color:var(--muted);" data-i18n="login_financial_year"></label>
           <select id="login-year-select" class="form-control" style="width:100%; box-sizing:border-box;"></select>
         </div>
 
         <div style="margin-bottom:25px; text-align:right;">
-          <label style="display:block; margin-bottom:5px; font-size:14px; color:var(--muted);">كلمة المرور</label>
+          <label for="login-password" style="display:block; margin-bottom:5px; font-size:14px; color:var(--muted);" data-i18n="login_password"></label>
           <input type="password" id="login-password" class="form-control" placeholder="أدخل كلمة المرور" autocomplete="current-password"
             style="width:100%; box-sizing:border-box;">
         </div>
 
-        <button id="btn-login-action" class="btn-submit" style="width:100%; padding:12px; font-size:16px;" data-i18n="login_button">دخول</button>
-        <div id="login-error" style="color:var(--red); margin-top:15px; font-size:14px; display:none;"></div>
+        <button id="btn-login-action" class="btn-submit" style="width:100%; padding:12px; font-size:16px;" disabled data-i18n="login_button">دخول</button>
+        <button type="button" id="btn-login-retry" class="btn-submit" data-i18n="login_retry" hidden></button>
+        <div id="login-error" role="alert" style="color:var(--red); margin-top:15px; font-size:14px;" hidden></div>
       </div>
     </div>`;
 })();

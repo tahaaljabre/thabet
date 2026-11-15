@@ -136,7 +136,7 @@
               class="sys-currency"></span>0.00</span>
         </div>
         <div class="cashier-row">
-          <span class="c-key" data-i18n="online_net_after_comm">🌐 إجمالي الأونلاين والشبكات (بعد خصم العمولات)</span>
+          <span class="c-key" id="vault-online-total-label" data-i18n="total_online_card_sales"></span>
           <span class="c-val" style="color:var(--green2)" id="vault-sum-online"><span
               class="sys-currency"></span>0.00</span>
         </div>

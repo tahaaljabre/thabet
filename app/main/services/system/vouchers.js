@@ -9,13 +9,15 @@ async function getGeneralVouchers(yearId) {
 
 async function saveGeneralVoucher(voucher) {
   const yearId = voucher.year_id || 1;
-  await assertAccountingDateOpen(yearId, voucher.voucher_date);
-  if (voucher.id) {
-    const previousVoucher = await dbGet('SELECT voucher_date, year_id FROM CashGeneralVouchers WHERE id = ?', [voucher.id]);
-    if (previousVoucher) await assertAccountingDateOpen(previousVoucher.year_id, previousVoucher.voucher_date);
-  }
-
   return withTransaction(async () => {
+    await assertAccountingDateOpen(yearId, voucher.voucher_date);
+    const previous = voucher.id
+      ? await dbGet('SELECT * FROM CashGeneralVouchers WHERE id = ?', [voucher.id])
+      : null;
+    if (voucher.id && (!previous || previous.is_voided || Number(previous.year_id) !== Number(yearId))) {
+      throw new Error('FIN_VOUCHER_NOT_EDITABLE');
+    }
+    if (previous) await assertAccountingDateOpen(yearId, previous.voucher_date);
     let vault = await dbGet("SELECT id FROM BankAccounts WHERE is_cash_vault = 1 AND year_id = ? LIMIT 1", [yearId]);
     if (!vault) {
       const ins = await dbRun(
@@ -27,7 +29,8 @@ async function saveGeneralVoucher(voucher) {
     let finalAccountId = vault ? vault.id : null;
     if (voucher.account_id && voucher.account_id !== 'cash') {
       const chosenBank = await dbGet('SELECT id FROM BankAccounts WHERE id = ? AND year_id = ?', [voucher.account_id, yearId]);
-      if (chosenBank) finalAccountId = chosenBank.id;
+      if (!chosenBank) throw new Error('FIN_BANK_ACCOUNT_INVALID');
+      finalAccountId = chosenBank.id;
     }
     
     let txId = voucher.id;
@@ -46,8 +49,8 @@ async function saveGeneralVoucher(voucher) {
     await dbRun(
       `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
        voided_by = ?, void_reason = 'استبدال سند الصرف بعد التعديل'
-       WHERE reference_type = 'voucher' AND reference_id = ? AND COALESCE(is_voided, 0) = 0`,
-      [getActiveUser(), txId]
+       WHERE reference_type = 'voucher' AND reference_id = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0`,
+      [getActiveUser(), txId, yearId]
     );
     if (finalAccountId && voucher.amount > 0) {
       await dbRun(
@@ -68,6 +71,9 @@ async function saveGeneralVoucher(voucher) {
       const creditAccount = bank
         ? await accounting.ensureBankLedgerAccount(bank.id, yearId, bank.bank_name, bank.is_cash_vault)
         : await accounting.getAccountByCode(yearId, '1090');
+      if (previous && previous.voucher_date !== voucher.voucher_date) {
+        await accounting.reverseSourceEntries(yearId, 'voucher', txId, previous.voucher_date);
+      }
       await accounting.postSourceEntry({
         yearId,
         date: voucher.voucher_date,
@@ -81,36 +87,29 @@ async function saveGeneralVoucher(voucher) {
       });
     }
     return { success: true, id: txId };
-  });
+  }, { immediate: true });
 }
 
 async function deleteGeneralVoucher(id) {
-  const voucher = await dbGet('SELECT * FROM CashGeneralVouchers WHERE id = ?', [id]);
-  if (voucher) await assertAccountingDateOpen(voucher.year_id, voucher.voucher_date);
   return withTransaction(async () => {
-    if (voucher) {
-      await accounting.reverseSourceEntries(
-        voucher.year_id,
-        'voucher',
-        id,
-        voucher.voucher_date,
-        `عكس سند صرف ${id}`
-      );
-    }
+    const voucher = await dbGet('SELECT * FROM CashGeneralVouchers WHERE id = ? AND COALESCE(is_voided, 0) = 0', [id]);
+    if (!voucher) return { success: true };
+    await assertAccountingDateOpen(voucher.year_id, voucher.voucher_date);
+    await accounting.reverseSourceEntries(voucher.year_id, 'voucher', id, voucher.voucher_date, `عكس سند صرف ${id}`);
     await dbRun(
       `UPDATE BankTransactions SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
        voided_by = ?, void_reason = ?
-       WHERE reference_type = 'voucher' AND reference_id = ? AND COALESCE(is_voided, 0) = 0`,
-      [getActiveUser(), `إلغاء سند صرف ${id}`, id]
+       WHERE reference_type = 'voucher' AND reference_id = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0`,
+      [getActiveUser(), `إلغاء سند صرف ${id}`, id, voucher.year_id]
     );
     await dbRun(
       `UPDATE CashGeneralVouchers SET is_voided = 1, voided_at = CURRENT_TIMESTAMP,
        voided_by = ?, void_reason = ? WHERE id = ? AND COALESCE(is_voided, 0) = 0`,
       [getActiveUser(), `إلغاء سند صرف ${id}`, id]
     );
-    await logActivity('CANCEL', 'CashGeneralVouchers', id, `إلغاء سند صرف عام بقيمة ${voucher ? voucher.amount : 0} (${voucher ? voucher.category : ''})`, null, voucher ? voucher.year_id : 1);
+    await logActivity('CANCEL', 'CashGeneralVouchers', id, `إلغاء سند صرف عام بقيمة ${voucher.amount} (${voucher.category || ''})`, null, voucher.year_id);
     return { success: true };
-  });
+  }, { immediate: true });
 }
 
 async function updateGeneralVoucher(voucher) {

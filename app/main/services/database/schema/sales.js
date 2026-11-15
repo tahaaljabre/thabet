@@ -46,6 +46,9 @@ function initializeSalesSchema(db) {
                 vat_minor INTEGER,
                 net_sales_minor INTEGER,
                 is_closed INTEGER DEFAULT 0,
+                year_id INTEGER,
+                voucher_number INTEGER,
+                expense_voucher_number TEXT,
                 is_voided INTEGER NOT NULL DEFAULT 0,
                 voided_at TEXT,
                 voided_by TEXT,
@@ -55,7 +58,10 @@ function initializeSalesSchema(db) {
               db.run(`INSERT OR IGNORE INTO daily_reports (report_date, cashier_name, cashier_user, cash_sales, kbank, grab, lineman, krungsri, cashier_actual, is_closed)
                       SELECT report_date, 'الدور الأول', 'أحمد', cash_sales, kbank, grab, lineman, krungsri, cashier_actual, is_closed
                       FROM daily_reports_old`, (err) => {
-                        if (err) console.error("Migration insert error:", err);
+                        if (err) {
+                          console.error("Migration insert error:", err);
+                          return;
+                        }
                         db.run("DROP TABLE IF EXISTS daily_reports_old");
                         console.log("Migration complete!");
                       });
@@ -93,13 +99,9 @@ function initializeSalesSchema(db) {
             PRIMARY KEY (report_date, cashier_name)
           )`);
         }
-        db.get("SELECT name FROM cashiers ORDER BY id ASC LIMIT 1", (err, row) => {
-          if (!err && row && row.name) {
-            db.run("UPDATE OR IGNORE daily_reports SET cashier_name = ? WHERE cashier_name = 'الدور الأول'", [row.name], (updateErr) => {
-              if (updateErr) console.log("Ignored cashier name update error:", updateErr.message);
-            });
-          }
-        });
+        db.run('CREATE INDEX IF NOT EXISTS idx_daily_reports_date ON daily_reports(report_date, year_id)', () => {});
+        db.run('CREATE INDEX IF NOT EXISTS idx_daily_reports_year_date ON daily_reports(year_id, report_date)', () => {});
+        db.run('CREATE INDEX IF NOT EXISTS idx_daily_reports_voucher_num ON daily_reports(voucher_number)', () => {});
         db.run('SELECT 1', () => {
           initializeMoneyTable(db, 'daily_reports');
           initializeMoneyTable(db, 'expenses');

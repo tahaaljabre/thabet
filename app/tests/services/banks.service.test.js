@@ -1,13 +1,15 @@
 const {
   saveBankAccount,
+  initializeMissingCashVaults,
   getBankAccountsWithBalance,
+  getCashVaultMovement,
   saveBankTransaction,
   getBankTransactions,
   deleteBankTransaction,
   saveBankSalesMappings,
   getBankSalesMappings
 } = require('../../main/services/banks.service');
-const { closeDatabase, dbRun, waitForDatabaseReady } = require('../../main/services/database');
+const { closeDatabase, dbRun, dbGet, waitForDatabaseReady } = require('../../main/services/database');
 
 describe('Banks / Vault Service', () => {
   beforeAll(async () => {
@@ -18,11 +20,54 @@ describe('Banks / Vault Service', () => {
     await closeDatabase();
   });
 
-  it('should auto-create cash vault and return it', async () => {
+  it('initializes a missing cash vault once at startup', async () => {
+    await initializeMissingCashVaults();
+    await initializeMissingCashVaults();
     const accounts = await getBankAccountsWithBalance(1);
-    const vault = accounts.find(a => a.is_cash_vault === 1);
-    expect(vault).toBeDefined();
-    expect(vault.bank_name).toContain('صندوق الكاش');
+    expect(accounts.filter(a => a.is_cash_vault === 1)).toHaveLength(1);
+  });
+
+  it('keeps old unassigned transactions unchanged when reading balances', async () => {
+    const expense = await dbRun(
+      `INSERT INTO expenses (report_date, name, amount, year_id)
+       VALUES ('2026-11-15', 'Unassigned expense', 100, 1)`
+    );
+    const balances = await getBankAccountsWithBalance(1);
+    const refreshed = await getBankAccountsWithBalance(1);
+    expect(refreshed).toEqual(balances);
+    const row = await dbGet('SELECT account_id FROM expenses WHERE id = ?', [expense.lastID]);
+    expect(row.account_id).toBeNull();
+  });
+
+  it('posts a bank receipt as a debit to the receiving bank and reverses it on cancellation', async () => {
+    const bank = await saveBankAccount({ bank_name: 'Receipt Test Bank', opening_balance: 0, year_id: 1 });
+    const receipt = await saveBankTransaction({
+      tx_type: 'Receipt', tx_date: '2026-11-15', year_id: 1, amount: 125.30, to_account_id: bank.id, created_by: 'Admin'
+    });
+    const journal = () => dbGet(
+      `SELECT SUM(l.debit_minor - l.credit_minor) AS movement
+       FROM JournalLines l JOIN LedgerAccounts a ON a.id = l.account_id
+       WHERE a.year_id = 1 AND a.bank_account_id = ?`, [bank.id]
+    );
+    expect((await journal()).movement).toBe(12530);
+    expect((await getBankAccountsWithBalance(1)).find(account => account.id === bank.id).current_balance).toBe(125.30);
+    await deleteBankTransaction(receipt.id);
+    expect((await journal()).movement).toBe(0);
+    expect((await getBankAccountsWithBalance(1)).find(account => account.id === bank.id).current_balance).toBe(0);
+  });
+
+  it('counts only cash vault movements in the requested period', async () => {
+    const year = await dbRun("INSERT INTO FinancialYears (YearName, IsClosed) VALUES ('Vault Period Test', 0)");
+    const yearId = year.lastID;
+    await initializeMissingCashVaults();
+    const vault = (await getBankAccountsWithBalance(yearId)).find(account => account.is_cash_vault);
+    const bank = await saveBankAccount({ bank_name: 'Vault Period Bank', opening_balance: 0, year_id: yearId });
+    const base = { year_id: yearId, created_by: 'Admin' };
+    await saveBankTransaction({ ...base, tx_date: '2026-11-19', tx_type: 'Receipt', amount: 500, to_account_id: vault.id });
+    await saveBankTransaction({ ...base, tx_date: '2026-11-20', tx_type: 'Payment', amount: 200, from_account_id: bank.id });
+    await saveBankTransaction({ ...base, tx_date: '2026-11-20', tx_type: 'Transfer', amount: 50, from_account_id: bank.id, to_account_id: vault.id });
+    await saveBankTransaction({ ...base, tx_date: '2026-11-21', tx_type: 'Payment', amount: 20, from_account_id: vault.id });
+    expect(await getCashVaultMovement('2026-11-20', '2026-11-20', yearId)).toBe(50);
   });
 
   it('should save a new bank account', async () => {
@@ -149,5 +194,44 @@ describe('Banks / Vault Service', () => {
       amount: 100,
       year_id: 1
     })).rejects.toThrow('الحساب نفسه');
+  });
+
+  it('excludes cancelled sales while preserving legacy channel rows under an old cashier name', async () => {
+    const year = await dbRun("INSERT INTO FinancialYears (YearName, IsClosed) VALUES ('Bank Voided Sales', 0)");
+    const yearId = year.lastID;
+    const bank = await saveBankAccount({
+      bank_name: 'Voided Sales Test Bank',
+      opening_balance: 1000,
+      start_date: '2026-11-01',
+      year_id: yearId
+    });
+    await saveBankSalesMappings([
+      { channel_name: 'kbank', bank_account_id: bank.id },
+      { channel_name: 'custom_test', bank_account_id: bank.id }
+    ], yearId);
+    await dbRun(
+      `INSERT INTO daily_reports (report_date, cashier_name, year_id, kbank, is_voided)
+       VALUES ('2026-11-12', 'Test cashier', ?, 100, 0), ('2026-11-13', 'Test cashier', ?, 500, 1)`,
+      [yearId, yearId]
+    );
+    await dbRun(
+      `INSERT INTO DailyReportChannelSales (report_date, cashier_name, year_id, channel_key, amount)
+       VALUES ('2026-11-12', 'Test cashier', ?, 'custom_test', 50),
+              ('2026-11-13', 'Test cashier', ?, 'custom_test', 250),
+              ('2026-11-12', 'Old cashier name', ?, 'custom_test', 700)`,
+      [yearId, yearId, yearId]
+    );
+
+    const accounts = await getBankAccountsWithBalance(yearId);
+    expect(accounts.find(account => account.id === bank.id).current_balance).toBe(1850);
+
+    const destination = await saveBankAccount({ bank_name: 'Other Test Bank', opening_balance: 0, year_id: yearId });
+    await expect(saveBankSalesMappings([
+      { channel_name: 'kbank', bank_account_id: destination.id },
+      { channel_name: 'custom_test', bank_account_id: bank.id }
+    ], yearId)).rejects.toThrow('FIN_BANK_MAPPING_HAS_SALES');
+    const after = await getBankAccountsWithBalance(yearId);
+    expect(after.find(account => account.id === bank.id).current_balance).toBe(1850);
+    expect(after.find(account => account.id === destination.id).current_balance).toBe(0);
   });
 });

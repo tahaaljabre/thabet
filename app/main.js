@@ -1,6 +1,7 @@
-const { app, BrowserWindow, Menu } = require('electron');
+const { app, BrowserWindow, Menu, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('node:url');
 const { applyPendingDatabaseRestore } = require('./main/services/pending-restore.service');
 
 // Expand V8 RAM allowance and enable hardware GPU acceleration to prevent lag across multiple windows
@@ -15,25 +16,61 @@ applyPendingDatabaseRestore();
 
 // Import aggregated handlers
 const { registerAllHandlers } = require('./main/ipc/index');
-const { startMobileSyncServer } = require('./main/services/mobile-sync-server.service');
 
 // Import database and utilities for startup migrations
-const { dbGet, dbAll, dbRun, closeDatabase } = require('./main/services/database');
-const { withTransaction } = require('./main/services/database/transaction');
+const { dbGet, closeDatabase, waitForDatabaseReady } = require('./main/services/database');
+const { saveDatabaseSnapshot } = require('./main/services/database/backup');
+const { runExclusive } = require('./main/services/database/transaction');
+const { initializeMissingCashVaults } = require('./main/services/banks.service');
 const { getLocalDateString } = require('./main/utils/date');
 const { attachShortcutRouter } = require('./main/utils/shortcut-router');
 
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', event => event.preventDefault());
+  contents.on('will-navigate', (event, url) => {
+    if (url !== contents.getURL() || !isAppPage(url)) event.preventDefault();
+  });
+  contents.setWindowOpenHandler(({ url }) => {
+    if (url === 'https://wa.me/967738950505') void shell.openExternal(url).catch(console.error);
+    return { action: 'deny' };
+  });
+});
+
+const ipcPages = new Set(['index.html', 'independent-daily.html']
+  .map(name => pathToFileURL(path.join(__dirname, name)).href));
+
+function isAppFrame(event) {
+  const frame = event.senderFrame;
+  if (!frame || frame !== event.sender.mainFrame) return false;
+  return isAppPage(frame.url);
+}
+
+function isAppPage(value) {
+  try {
+    const url = new URL(value);
+    url.search = '';
+    url.hash = '';
+    return ipcPages.has(url.href);
+  } catch {
+    return false;
+  }
+}
+
 let mainWindow;
+let shutdownStarted = false;
+let shutdownFinished = false;
 
 function createWindow() {
   const iconPath = path.join(__dirname, 'assets', 'icon.png');
   mainWindow = new BrowserWindow({
     width: 1200,
     height: 800,
+    icon: iconPath,
     webPreferences: {
       preload: path.join(__dirname, 'renderer', 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true
     },
     title: 'مطعم حضرموت اليمن - النظام الإداري'
   });
@@ -44,63 +81,32 @@ function createWindow() {
 
   mainWindow.setMenuBarVisibility(false);
   mainWindow.setAutoHideMenuBar(true);
-  mainWindow.loadFile(path.join(__dirname, 'index.html'));
-  mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => { 
-    console.log('[RENDERER]', message, 'at', sourceId, 'line', line); 
+  mainWindow.webContents.on('console-message', ({ message, lineNumber, sourceId }) => {
+    console.log('[RENDERER]', message, 'at', sourceId, 'line', lineNumber);
   });
   // mainWindow.webContents.openDevTools();
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  try {
+    await waitForDatabaseReady();
+    await initializeMissingCashVaults();
+  } catch (error) {
+    console.error('Database initialization failed:', error);
+  }
   Menu.setApplicationMenu(null);
   attachShortcutRouter(app, () => mainWindow);
   createWindow();
 
-  try { startMobileSyncServer(); } catch(e){ console.error(e); }
-
   // Register all IPC handlers
-  registerAllHandlers(mainWindow);
-
-  // Auto-create missing Cash Vaults for existing financial years
-  dbAll('SELECT YearID FROM FinancialYears').then(years => {
-    years.forEach(year => {
-      dbGet('SELECT id FROM BankAccounts WHERE year_id = ? AND is_cash_vault = 1', [year.YearID]).then(row => {
-        if (!row) {
-          const todayStr = getLocalDateString();
-          dbRun("INSERT INTO BankAccounts (bank_name, account_number, opening_balance, current_balance, start_date, year_id, is_cash_vault) VALUES (?, '', 0, 0, ?, ?, 1)", 
-            ['صندوق الكاش - Cash Vault', todayStr, year.YearID]
-          ).catch(e => console.error('Error creating cash vault:', e));
-        }
-      }).catch(e => console.error(e));
-    });
-  }).catch(e => console.error(e));
-
-  // Migrate old expenses missing account_id
-  setTimeout(async () => {
-    try {
-      const oldExps = await dbAll("SELECT * FROM expenses WHERE account_id IS NULL");
-      if (oldExps && oldExps.length > 0) {
-        for (const exp of oldExps) {
-          const vault = await dbGet("SELECT id FROM BankAccounts WHERE is_cash_vault = 1 AND year_id = ? LIMIT 1", [exp.year_id || 1]);
-          if (vault) {
-            await withTransaction(async () => {
-              await dbRun("UPDATE expenses SET account_id = ? WHERE id = ?", [vault.id, exp.id]);
-              await dbRun(
-                "INSERT INTO BankTransactions (tx_date, tx_type, from_account_id, amount, description, created_by, year_id, reference_type, reference_id) VALUES (?, 'Withdrawal', ?, ?, ?, ?, ?, 'expense', ?)",
-                [exp.report_date, vault.id, exp.amount, `مصروف: ${exp.name}`, exp.cashier_name || 'النظام', exp.year_id || 1, exp.id]
-              );
-            });
-          }
-        }
-        console.log("Migrated " + oldExps.length + " old expenses to Cash Vault.");
-      }
-    } catch (err) {
-      console.error("Migration failed:", err);
-    }
-  }, 5000);
+  registerAllHandlers(mainWindow, isAppFrame);
+  void mainWindow.loadFile(path.join(__dirname, 'index.html')).catch(error => console.error('Main window failed to load:', error));
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0 && !shutdownStarted) {
+      createWindow();
+      void mainWindow.loadFile(path.join(__dirname, 'index.html')).catch(error => console.error('Main window failed to load:', error));
+    }
   });
 });
 
@@ -126,16 +132,15 @@ function cleanOldBackups(dirPath, maxDays = 30) {
   });
 }
 
-app.on('window-all-closed', async () => {
+async function saveShutdownBackup() {
   try {
-    const dbPath = path.join(app.getPath('userData'), 'database.sqlite');
     const today = getLocalDateString();
     const backupDir = path.join(app.getPath('userData'), 'backups');
     if (!fs.existsSync(backupDir)) {
       fs.mkdirSync(backupDir, { recursive: true });
     }
     const backupPath = path.join(backupDir, `backup_${today}.sqlite`);
-    fs.copyFileSync(dbPath, backupPath);
+    await saveDatabaseSnapshot(backupPath);
     console.log(`Auto-backup saved to: ${backupPath}`);
     
     // Clean old backups in default directory
@@ -149,7 +154,8 @@ app.on('window-all-closed', async () => {
         const customPath = appSettings.backupPath;
         if (customPath && fs.existsSync(customPath)) {
           const customBackupPath = path.join(customPath, `backup_${today}.sqlite`);
-          fs.copyFileSync(dbPath, customBackupPath);
+          if (path.resolve(customBackupPath).toLowerCase() === path.resolve(backupPath).toLowerCase()) return;
+          await fs.promises.copyFile(backupPath, customBackupPath);
           console.log(`Custom auto-backup saved to: ${customBackupPath}`);
           
           // Clean old backups in custom directory
@@ -163,11 +169,22 @@ app.on('window-all-closed', async () => {
     console.error('Failed to create auto-backup:', err);
   }
 
-  try {
-    if (typeof closeDatabase === 'function') {
-      await closeDatabase();
-    }
-  } catch (_) {}
+}
 
+app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
+});
+
+app.on('before-quit', event => {
+  if (shutdownFinished) return;
+  event.preventDefault();
+  if (shutdownStarted) return;
+  shutdownStarted = true;
+  void runExclusive(async () => {
+    await saveShutdownBackup();
+    await closeDatabase();
+  }).catch(error => console.error('Database shutdown failed:', error)).finally(() => {
+    shutdownFinished = true;
+    app.quit();
+  });
 });

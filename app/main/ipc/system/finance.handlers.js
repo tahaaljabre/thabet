@@ -26,8 +26,8 @@ function registerFinanceHandlers() {
       return await systemService.reopenFinancialYear(yearId);
     }));
   
-    ipcMain.handle('close-financial-year', requireAuth({ role: 'manager' }, async (event, yearId, newYearName) => {
-      return await systemService.closeFinancialYear(yearId, newYearName);
+    ipcMain.handle('close-financial-year', requireAuth({ role: 'manager' }, async (event, yearId, newYearName, partners) => {
+      return await systemService.closeFinancialYear(yearId, newYearName, partners);
     }));
   
     ipcMain.handle('calculate-closing-figures', requireAuth({ role: 'manager' }, async (event, yearId) => {

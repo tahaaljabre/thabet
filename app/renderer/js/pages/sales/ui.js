@@ -68,7 +68,7 @@ export function updateFormInputs(state) {
   if (searchInput) searchInput.value = state.voucherNumber || '';
 }
 
-export function renderSalesHero(state) {
+export function renderSalesHero(state, { home = false, includeExpenses = false } = {}) {
   const cashSalesSystem = safeParseFloat(state.sales.cash) || 0;
   const kbank = safeParseFloat(state.sales.kbank) || 0;
   const grab = safeParseFloat(state.sales.grab) || 0;
@@ -87,6 +87,11 @@ export function renderSalesHero(state) {
   const cashAvailable = actualCashSales - totalPurchases - totalEmp - totalSup;
   const totalAvailable = cashAvailable + totalOnline;
   const currency = window.appSettings?.currency || '';
+
+  if (!home) {
+    updateSmartCashierVarianceBadge(state, actualCashSales, totalPurchases, totalEmp, totalSup, currency);
+    if (!window.isStandaloneWindow && document.getElementById('home-report-date')) return;
+  }
 
   const homeMoney = (id, value) => {
     const el = document.getElementById(id);
@@ -114,18 +119,18 @@ export function renderSalesHero(state) {
     net: totalAvailable,
     cashExpected: cashAvailable,
     cashActual: safeParseFloat(state.cashierActual),
-    cashEntered: state.cashierActual !== '' && state.cashierActual != null,
+    cashEntered: Boolean(state.voucherNumber) && state.cashierActual !== '' && state.cashierActual != null,
     currency
   };
   window.__homeCloseSnapshot = {
     reportDate: state.reportDate,
+    voucherNumber: state.voucherNumber,
     hasReport: Boolean(state.voucherNumber),
     cashMatched: state.cashierActual !== '' && state.cashierActual != null && Math.abs(safeParseFloat(state.cashierActual) - cashAvailable) < 0.01,
     isClosed: Boolean(state.isClosed)
   };
   window.renderHomeClosing?.();
   window.renderHomeActionCenter?.();
-  window.refreshHomeActivity?.();
   updateHomeSalesChart(state);
 
   const heroTotalSalesEl = document.getElementById('hero-total-sales');
@@ -197,9 +202,8 @@ export function renderSalesHero(state) {
     animateCurrencyDisplay(footerTotalAvailableEl, totalAvailable, `<span class="sys-currency">${currency}</span>`, 2);
   }
 
-  updateHeroDayOverDayTrend(state, totalAvailable);
+  updateHeroDayOverDayTrend(state, totalAvailable, includeExpenses);
   updateHeroDailySalesTarget(grossMixTotal, currency, state.reportDate);
-  updateSmartCashierVarianceBadge(state, actualCashSales, totalPurchases, totalEmp, totalSup, currency);
 }
 
 function updateHeroDailySalesTarget(grossSales, currency, reportDate) {
@@ -293,6 +297,8 @@ async function updateHomeSalesChart(state) {
   const dateStr = state?.reportDate || document.getElementById('input-report-date')?.value;
   if (!chart || !dateStr || !window.api?.getReportState) return;
   const seq = ++homeChartSeq;
+  chart.replaceChildren();
+  window.renderHomeComparison?.(null);
   const cashier = state?.cashierName || document.getElementById('select-report-cashier')?.value || null;
   const yearId = state?.year_id || window.currentYearId || 1;
   const days = Array.from({ length: 8 }, (_, i) => {
@@ -352,7 +358,7 @@ function computeNetAvailableFromReportState(repState) {
   return (cashSys - purch - emp - sup) + onlineAll;
 }
 
-async function updateHeroDayOverDayTrend(state, todayAvailable) {
+async function updateHeroDayOverDayTrend(state, todayAvailable, includeExpenses) {
   const badgeEl = document.getElementById('hero-dod-badge');
   const homeTrend = document.getElementById('home-net-trend');
   if ((!badgeEl && !homeTrend) || !window.api?.getReportState) return;
@@ -360,6 +366,10 @@ async function updateHeroDayOverDayTrend(state, todayAvailable) {
   if (!dateStr) return;
 
   const seq = ++dodFetchSeq;
+  if (homeTrend) {
+    homeTrend.classList.remove('dod-up', 'dod-down', 'dod-flat');
+    homeTrend.textContent = t('net_full_day_available');
+  }
   try {
     const dt = new Date(`${dateStr}T00:00:00`);
     if (isNaN(dt.getTime())) return;
@@ -371,17 +381,20 @@ async function updateHeroDayOverDayTrend(state, todayAvailable) {
 
     const cashierName = state?.cashierName || document.getElementById('select-report-cashier')?.value || null;
     const yearId = state?.year_id || window.currentYearId || 1;
-    const prevState = await window.api.getReportState(prevDateStr, cashierName, yearId);
+    const [prevState, expenses] = await Promise.all([
+      window.api.getReportState(prevDateStr, cashierName, yearId),
+      includeExpenses ? window.api.getExpensesByDate(prevDateStr, yearId) : null
+    ]);
     if (seq !== dodFetchSeq) return;
 
-    const prevNet = computeNetAvailableFromReportState(prevState);
+    const prevNet = computeNetAvailableFromReportState({ ...prevState, purchases: expenses?.purchases || prevState?.purchases });
     const tr = typeof t === 'function' ? t : (k) => k;
 
     badgeEl?.classList.remove('dod-up', 'dod-down', 'dod-flat');
     homeTrend?.classList.remove('dod-up', 'dod-down', 'dod-flat');
     if (Math.abs(prevNet) < 0.01) {
       if (badgeEl) { badgeEl.classList.add('dod-flat'); badgeEl.textContent = `• ${tr('dod_no_yesterday_data')}`; }
-      if (homeTrend) { homeTrend.classList.add('dod-flat'); homeTrend.textContent = `• ${tr('dod_no_yesterday_data')}`; }
+      if (homeTrend) { homeTrend.classList.add('dod-flat'); homeTrend.textContent = `• ${tr('home_no_previous_day')}`; }
       return;
     }
 
@@ -390,13 +403,13 @@ async function updateHeroDayOverDayTrend(state, todayAvailable) {
 
     if (rounded > 0.2) {
       if (badgeEl) { badgeEl.classList.add('dod-up'); badgeEl.textContent = `▲ +${rounded}% ${tr('dod_vs_yesterday_up')}`; }
-      if (homeTrend) { homeTrend.classList.add('dod-up'); homeTrend.textContent = `▲ +${rounded}% ${tr('dod_vs_yesterday_up')}`; }
+      if (homeTrend) { homeTrend.classList.add('dod-up'); homeTrend.textContent = `▲ +${rounded}% ${tr('home_previous_day')}`; }
     } else if (rounded < -0.2) {
       if (badgeEl) { badgeEl.classList.add('dod-down'); badgeEl.textContent = `▼ ${rounded}% ${tr('dod_vs_yesterday_down')}`; }
-      if (homeTrend) { homeTrend.classList.add('dod-down'); homeTrend.textContent = `▼ ${rounded}% ${tr('dod_vs_yesterday_down')}`; }
+      if (homeTrend) { homeTrend.classList.add('dod-down'); homeTrend.textContent = `▼ ${rounded}% ${tr('home_previous_day')}`; }
     } else {
       if (badgeEl) { badgeEl.classList.add('dod-flat'); badgeEl.textContent = `• ${tr('dod_vs_yesterday_flat')}`; }
-      if (homeTrend) { homeTrend.classList.add('dod-flat'); homeTrend.textContent = `• ${tr('dod_vs_yesterday_flat')}`; }
+      if (homeTrend) { homeTrend.classList.add('dod-flat'); homeTrend.textContent = `• ${tr('home_previous_day_flat')}`; }
     }
   } catch (_) {}
 }

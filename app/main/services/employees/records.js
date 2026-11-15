@@ -1,4 +1,4 @@
-const { dbGet, dbAll, dbRun, isYearClosed, logActivity } = require('../database');
+const { dbGet, dbAll, dbRun, isYearClosed, assertAccountingDateOpen, logActivity } = require('../database');
 const { moveToTrash } = require('../trash.service');
 const { getLocalDateString } = require('../../utils/date');
 const { withTransaction } = require('../database/transaction');
@@ -78,8 +78,9 @@ async function saveEmployee(emp) {
   if(emp.id) {
     const previous = await dbGet('SELECT * FROM employees WHERE id = ?', [emp.id]);
     if (!previous) throw new Error('الموظف غير موجود');
+    if (Number(previous.year_id) !== Number(yearId)) throw new Error('ERR_ACCOUNT_YEAR_MISMATCH');
     const nextCategoryId = rawCategoryId !== undefined ? normalizedCategoryId : (previous.category_id ?? null);
-    const latestSalary = await dbGet('SELECT salary FROM employee_salary_history WHERE employee_id=? ORDER BY effective_date DESC, id DESC LIMIT 1', [emp.id]);
+    const latestSalary = await dbGet('SELECT salary FROM employee_salary_history WHERE employee_id=? AND effective_date <= ? ORDER BY effective_date DESC, id DESC LIMIT 1', [emp.id, getLocalDateString()]);
     const previousSalary = latestSalary ? Number(latestSalary.salary) : Number(previous.salary || 0);
     return withTransaction(async () => {
       await dbRun("UPDATE employees SET name=?, phone=?, salary=?, photo=?, monthly_accrual_start_date=?, category_id=? WHERE id=?", [String(emp.name).trim(), emp.phone, salary, emp.photo, emp.monthly_accrual_start_date, nextCategoryId, emp.id]);
@@ -105,39 +106,56 @@ async function getEmployeeSalaryHistory(empId) {
 }
 
 async function addEmployeeSalaryChange(empId, salary, effectiveDate) {
+  return withTransaction(async () => {
   const employee = await dbGet('SELECT year_id FROM employees WHERE id=?', [empId]);
   if (!employee) throw new Error('الموظف غير موجود');
   if (await isYearClosed(employee.year_id)) throw new Error('السنة المالية مغلقة');
   const numericSalary = Number(salary);
-  if (!Number.isFinite(numericSalary) || numericSalary < 0 || !effectiveDate) throw new Error('بيانات الراتب غير صالحة');
+  const date = new Date(`${effectiveDate}T00:00:00Z`);
+  if (!Number.isFinite(numericSalary) || numericSalary < 0 || !Number.isFinite(date.getTime())
+      || date.toISOString().slice(0, 10) !== effectiveDate) throw new Error('بيانات الراتب غير صالحة');
+  await assertAccountingDateOpen(employee.year_id, effectiveDate);
   const res = await dbRun("INSERT INTO employee_salary_history (employee_id, salary, effective_date) VALUES (?, ?, ?)", [empId, numericSalary, effectiveDate]);
   if (effectiveDate <= getLocalDateString()) {
-    await dbRun('UPDATE employees SET salary=? WHERE id=?', [numericSalary, empId]);
+    const current = await dbGet('SELECT salary FROM employee_salary_history WHERE employee_id=? AND effective_date <= ? ORDER BY effective_date DESC, id DESC LIMIT 1', [empId, getLocalDateString()]);
+    await dbRun('UPDATE employees SET salary=? WHERE id=?', [current.salary, empId]);
   }
   return res.lastID;
+  }, { immediate: true });
 }
 
 async function deleteEmployeeSalaryChange(id) {
-  const record = await dbGet('SELECT employee_id FROM employee_salary_history WHERE id=?', [id]);
+  return withTransaction(async () => {
+  const record = await dbGet('SELECT employee_id, effective_date FROM employee_salary_history WHERE id=?', [id]);
   if (!record) return false;
   const employee = await dbGet('SELECT year_id FROM employees WHERE id=?', [record.employee_id]);
   if (employee && await isYearClosed(employee.year_id)) throw new Error('السنة المالية مغلقة');
+  if (employee) await assertAccountingDateOpen(employee.year_id, record.effective_date);
   await dbRun("DELETE FROM employee_salary_history WHERE id=?", [id]);
   const current = await dbGet(`SELECT salary FROM employee_salary_history
     WHERE employee_id=? AND effective_date <= ? ORDER BY effective_date DESC, id DESC LIMIT 1`,
     [record.employee_id, getLocalDateString()]);
   await dbRun('UPDATE employees SET salary=? WHERE id=?', [current ? current.salary : 0, record.employee_id]);
   return true;
+  }, { immediate: true });
 }
 
 async function deleteEmployee(id) {
+  return withTransaction(async () => {
   const emp = await dbGet('SELECT * FROM employees WHERE id = ?', [id]);
+  if (!emp) return true;
   if (emp && await isYearClosed(emp.year_id)) throw new Error('السنة المالية مغلقة');
+  if (await dbGet('SELECT 1 AS found FROM employee_transactions WHERE employee_id = ? LIMIT 1', [id])) {
+    throw new Error('FIN_EMPLOYEE_HAS_TRANSACTIONS');
+  }
   const empName = emp ? emp.name : '';
-  await moveToTrash('employees', emp, emp ? emp.name : `موظف #${id}`, emp ? emp.year_id : 1);
+  const history = await dbAll('SELECT * FROM employee_salary_history WHERE employee_id = ?', [id]);
+  await moveToTrash('employees', emp, empName, emp.year_id,
+    history.map(row => ({ table: 'employee_salary_history', row })));
   await dbRun("DELETE FROM employees WHERE id=?", [id]);
   await logActivity('DELETE', 'employees', id, `حذف الموظف: ${empName}`, null, emp ? emp.year_id : 1);
   return true;
+  }, { immediate: true });
 }
 
 module.exports = {

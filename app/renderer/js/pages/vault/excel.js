@@ -1,30 +1,5 @@
-function getVaultExcelChannels() {
-  const defaultChannels = [
-    { key: 'kbank', nameAr: 'شبكة - KBank', nameEn: 'KBank Network' },
-    { key: 'grab', nameAr: 'جراب فود', nameEn: 'GrabFood' },
-    { key: 'lineman', nameAr: 'لاين مان', nameEn: 'LineMan' },
-    { key: 'krungsri', nameAr: 'كرونغسري أونلاين', nameEn: 'Krungsri Online' }
-  ];
-  const raw = Array.isArray(window.appSettings?.salesChannels) && window.appSettings.salesChannels.length > 0
-    ? window.appSettings.salesChannels
-    : defaultChannels;
-  return raw.filter(c => !c.deleted && c.active !== false).map(c => {
-    const def = defaultChannels.find(d => d.key === c.key);
-    return {
-      ...c,
-      label: c.nameAr || def?.nameAr || c.nameEn || c.key
-    };
-  });
-}
-
-function getVaultChannelRate(key) {
-  if (key === 'grab') return Number(window.appSettings?.grabCommission) || 0;
-  if (key === 'lineman') return Number(window.appSettings?.linemanCommission) || 0;
-  return 0;
-}
-
 function buildVaultExcelRows(groupByMonth) {
-  const channels = getVaultExcelChannels();
+  const channels = getVaultReportChannels(vaultData);
   const buckets = new Map();
   const keyFor = date => groupByMonth ? String(date).slice(0, 7) : date;
   const bucket = date => {
@@ -45,15 +20,17 @@ function buildVaultExcelRows(groupByMonth) {
     row.cash += Number(report.cash_sales) || 0;
     channels.forEach(channel => {
       const gross = Number(Object.hasOwn(report, channel.key) ? report[channel.key] : report.channel_sales?.[channel.key]) || 0;
-      const rate = getVaultChannelRate(channel.key);
-      const comm = gross * (rate / 100);
-      const net = gross - comm;
-      row[`ch_${channel.key}`] = (row[`ch_${channel.key}`] || 0) + net;
+      row[`ch_${channel.key}`] += gross;
       row.onlineGross += gross;
-      row.onlineComm += comm;
-      row.online += net;
+      row.online += gross;
     });
   });
+  for (const { date, channel, amount } of vaultData.commissions || []) {
+    const row = bucket(date);
+    row[`ch_${channel}`] -= amount;
+    row.onlineComm += amount;
+    row.online -= amount;
+  }
   (vaultData.expenses || []).forEach(item => {
     if (!item.report_date) return;
     const row = bucket(item.report_date), amount = Number(item.amount) || 0;
@@ -84,10 +61,10 @@ function buildVaultExcelRows(groupByMonth) {
 function vaultExcelSpec(rows, detailed) {
   const start = document.getElementById('vault-start-date').value;
   const end = document.getElementById('vault-end-date').value;
-  const channels = getVaultExcelChannels();
+  const channels = getVaultReportChannels(vaultData);
   const channelColumns = channels.map(ch => ({
     key: `ch_${ch.key}`,
-    header: ch.label,
+    header: ch.nameAr || ch.nameEn || ch.key,
     type: 'currency',
     width: 18
   }));

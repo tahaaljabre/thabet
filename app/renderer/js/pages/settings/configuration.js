@@ -66,6 +66,8 @@ export async function loadConfigurations() {
       : 15;
     document.getElementById('setting-grab-commission').value = appSettings.grabCommission || 0;
     document.getElementById('setting-lineman-commission').value = appSettings.linemanCommission || 0;
+    document.getElementById('setting-opening-settlement-date').value =
+      appSettings.openingSettlementDates?.[window.currentYearId || 1] || '';
     document.getElementById('setting-currency').value = appSettings.currency || '';
     document.getElementById('setting-backup-path').value = appSettings.backupPath || '';
 
@@ -374,14 +376,21 @@ async function handleCloudRestore() {
 }
 
 async function handleSaveCommissions() {
-  appSettings.grabCommission = parseFloat(document.getElementById('setting-grab-commission').value) || 0;
-  appSettings.linemanCommission = parseFloat(document.getElementById('setting-lineman-commission').value) || 0;
+  const openingSettlementChange = {
+    yearId: Number(window.currentYearId || 1),
+    date: document.getElementById('setting-opening-settlement-date').value
+  };
+  const grabCommission = parseFloat(document.getElementById('setting-grab-commission').value) || 0;
+  const linemanCommission = parseFloat(document.getElementById('setting-lineman-commission').value) || 0;
 
   try {
+    const latest = await window.api.getAppSettings();
+    await saveSettings({ ...latest, grabCommission, linemanCommission, openingSettlementChange });
+    appSettings = await window.api.getAppSettings();
     localStorage.setItem('thabit_settings', JSON.stringify(appSettings));
-    await saveSettings(appSettings);
     window.appSettings = appSettings;
     showToast(t('commissions_save_success'), 'success');
+    void window.api.notifyDataChanged?.({ type: 'delivery-commissions' });
   } catch (err) {
     showToast(`${t('commissions_save_failed')}: ${err.message}`, 'error');
   }

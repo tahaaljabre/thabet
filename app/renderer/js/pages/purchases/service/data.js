@@ -2,17 +2,29 @@ import { state, setState, resetState } from '../state.js';
 import * as api from '../api.js';
 import * as ui from '../ui.js';
 import { getState } from '../../../core/state.js';
-import { updateTotalAmount } from './draft.js';
+import { resetPurchaseEditor, updateTotalAmount } from './draft.js';
+
+let loadSequence = 0;
+let loadedYearId = null;
+const currentYear = () => getState('currentFiscalYear') || window.currentYearId || 1;
 
 export async function loadStateForDate(dateStr) {
+  const yearId = currentYear();
+  const sequence = ++loadSequence;
+  loadedYearId = null;
+  resetState();
+  state.reportDate = '';
+  resetPurchaseEditor();
+  ui.renderDraftTable();
+  updateTotalAmount();
   try {
-    const yearId = getState('currentFiscalYear') || 1;
     const reportData = await api.fetchExpensesByDate(dateStr, yearId);
+    if (sequence !== loadSequence || dateStr !== ui.getPurchaseReportDate() || yearId !== currentYear()) return;
     if (reportData && Array.isArray(reportData.purchases)) {
       setState(reportData);
+      loadedYearId = yearId;
     } else {
-      resetState();
-      state.reportDate = dateStr;
+      throw new Error(reportData?.error || t('purchases_report_not_loaded'));
     }
     ui.renderDraftTable();
     updateTotalAmount();
@@ -41,12 +53,17 @@ export async function loadLedger() {
 }
 
 export async function savePurchasesReport() {
+  const dateStr = ui.getPurchaseReportDate();
+  const yearId = currentYear();
+  if (state.reportDate !== dateStr || loadedYearId !== yearId) {
+    alert(t('purchases_report_not_loaded'));
+    return;
+  }
   if (!state.purchases || state.purchases.length === 0) {
     alert(t('no_purchases_to_save'));
     return;
   }
 
-  const dateStr = ui.getPurchaseReportDate();
   if (!dateStr) {
     alert(t('select_date_required'));
     return;
@@ -58,20 +75,15 @@ export async function savePurchasesReport() {
     if (saveButton) saveButton.disabled = true;
     const payload = {
       reportDate: dateStr,
-      year_id: getState('currentFiscalYear') || window.currentYearId || 1,
-      purchases: state.purchases,
+      year_id: yearId,
+      purchases: state.purchases.map(item => ({ ...item })),
       expenseVoucherNumber: state.expenseVoucherNumber
     };
 
     const result = await api.saveExpensesReport(payload);
-    if (result && result.success && result.savedPurchasesCount === state.purchases.length) {
-      // Update the voucher number if a new one was generated
-      if (result.expenseVoucherNumber) {
-        state.expenseVoucherNumber = result.expenseVoucherNumber;
-      }
-
-      // Read the saved rows back from SQLite before confirming success.
-      await loadStateForDate(dateStr);
+    if (result && result.success && result.savedPurchasesCount === payload.purchases.length) {
+      if (ui.getPurchaseReportDate() === dateStr && currentYear() === yearId) await loadStateForDate(dateStr);
+      void window.api?.notifyDataChanged?.({ type: 'purchases', yearId }).catch(console.error);
       await loadLedger();
       alert(t('save_success'));
     } else {
@@ -106,6 +118,7 @@ export async function deleteLedgerEntry(dateStr) {
     const res = await api.removeDailyExpenses(dateStr, yearId);
     
     if (res && res.success) {
+      void window.api?.notifyDataChanged?.({ type: 'purchases', yearId }).catch(console.error);
       if (ui.getPurchaseReportDate() === dateStr) {
         await loadStateForDate(dateStr);
       }
@@ -145,9 +158,10 @@ export async function handleVoucherSearch() {
     return;
   }
   
-  const match = await window.api.getExpenseReportByVoucherNumber(val, state.currentYearId);
+  const yearId = currentYear();
+  const match = await window.api.getExpenseReportByVoucherNumber(val, yearId);
   if (match && match.report_date) {
-    const searchResult = await api.fetchExpensesLedger(match.report_date, match.report_date, state.currentYearId);
+    const searchResult = await api.fetchExpensesLedger(match.report_date, match.report_date, yearId);
     ui.renderLedgerTable(searchResult);
   } else {
     ui.renderLedgerTable([]);

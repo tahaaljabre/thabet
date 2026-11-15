@@ -6,14 +6,14 @@ async function getReportState(dateStr, cashierName, yearId) {
     cashierName = defaultCashier ? defaultCashier.name : 'الدور الأول';
   }
   const report = await dbGet('SELECT * FROM daily_reports WHERE report_date = ? AND cashier_name = ? AND year_id = ? AND COALESCE(is_voided, 0) = 0', [dateStr, cashierName, yearId]);
-  const empTxs = await dbAll('SELECT t.*, e.name as employee_name FROM employee_transactions t JOIN employees e ON t.employee_id = e.id WHERE t.tx_date = ? AND t.year_id = ? AND COALESCE(t.amount, 0) != 0', [dateStr, yearId]);
-  const supTxs = await dbAll('SELECT t.*, s.name as supplier_name FROM supplier_transactions t JOIN suppliers s ON t.supplier_id = s.id WHERE t.tx_date = ? AND t.tx_type = \'عليه\' AND t.year_id = ?', [dateStr, yearId]);
+  const empTxs = await dbAll('SELECT t.*, e.name as employee_name FROM employee_transactions t JOIN employees e ON t.employee_id = e.id WHERE t.tx_date = ? AND t.year_id = ? AND COALESCE(t.amount, 0) != 0 AND t.voided_at IS NULL', [dateStr, yearId]);
+  const supTxs = await dbAll('SELECT t.*, s.name as supplier_name FROM supplier_transactions t JOIN suppliers s ON t.supplier_id = s.id WHERE t.tx_date = ? AND t.tx_type = \'عليه\' AND t.year_id = ? AND t.voided_at IS NULL', [dateStr, yearId]);
   const cashierObj = await dbGet('SELECT active_user FROM cashiers WHERE name = ?', [cashierName]);
   const cashierUser = cashierObj ? cashierObj.active_user : 'الموظف المسؤول';
-  const channelRows = await dbAll(
+  const channelRows = report ? await dbAll(
     'SELECT channel_key, amount FROM DailyReportChannelSales WHERE report_date = ? AND cashier_name = ? AND year_id = ?',
     [dateStr, cashierName, yearId]
-  );
+  ) : [];
   const channelSales = Object.fromEntries(channelRows.map(row => [row.channel_key, parseFloat(row.amount) || 0]));
   
   if (report) {

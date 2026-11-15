@@ -109,6 +109,16 @@ async function createPostedEntry({ yearId, date, description, sourceType, source
     "UPDATE JournalEntries SET status = 'posted', posted_at = CURRENT_TIMESTAMP WHERE id = ?",
     [inserted.lastID]
   );
+  await dbRun(
+    `UPDATE BankReconciliations SET status = 'review', approved_at = NULL, approved_by = NULL,
+       book_balance_minor = NULL, difference_minor = NULL
+     WHERE year_id = ? AND status = 'approved' AND end_date >= ?
+       AND bank_account_id IN (
+         SELECT a.bank_account_id FROM JournalLines l JOIN LedgerAccounts a ON a.id = l.account_id
+         WHERE l.entry_id = ?
+       )`,
+    [yearId, date, inserted.lastID]
+  );
   return dbGet('SELECT * FROM JournalEntries WHERE id = ?', [inserted.lastID]);
 }
 

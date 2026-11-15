@@ -1,4 +1,5 @@
 const { dbGet, dbRun, logActivity } = require('../database');
+const { withTransaction } = require('../database/transaction');
 
 const DEFAULT_SALARY_ACCRUAL_DAY = 28;
 const { normalizeVatSettings } = require('../vat.service');
@@ -20,19 +21,30 @@ async function getAppSettings() {
 }
 
 async function saveAppSettings(settings) {
-  const previous = await getAppSettings();
-  const payload = { ...(settings || {}) };
-  payload.salaryAccrualDay = normalizeSalaryAccrualDay(payload.salaryAccrualDay);
-  Object.assign(payload, normalizeVatSettings(payload));
-  const value = JSON.stringify(payload);
-  await dbRun("INSERT OR REPLACE INTO settings (key, value) VALUES ('app_settings', ?)", [value]);
-  const changedKeys = [...new Set([...Object.keys(previous), ...Object.keys(payload)])]
-    .filter(key => JSON.stringify(previous[key]) !== JSON.stringify(payload[key]));
-  if (changedKeys.length > 0) {
-    await logActivity('UPDATE', 'settings', 'app_settings',
-      `تعديل إعدادات التطبيق | الحقول المتغيرة: ${changedKeys.join(', ')}`, null, 1);
-  }
-  return { success: true };
+  return withTransaction(async () => {
+    const previous = await getAppSettings();
+    const payload = { ...(settings || {}) };
+    const { yearId, date } = payload.openingSettlementChange || {};
+    delete payload.openingSettlementChange;
+    payload.salaryAccrualDay = normalizeSalaryAccrualDay(payload.salaryAccrualDay);
+    Object.assign(payload, normalizeVatSettings(payload));
+    payload.openingSettlementDates = { ...previous.openingSettlementDates };
+    if (Number.isSafeInteger(yearId) && yearId > 0 && date === '') {
+      delete payload.openingSettlementDates[yearId];
+    }
+    if (Number.isSafeInteger(yearId) && yearId > 0 && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      payload.openingSettlementDates[yearId] = date;
+    }
+    const value = JSON.stringify(payload);
+    await dbRun("INSERT OR REPLACE INTO settings (key, value) VALUES ('app_settings', ?)", [value]);
+    const changedKeys = [...new Set([...Object.keys(previous), ...Object.keys(payload)])]
+      .filter(key => JSON.stringify(previous[key]) !== JSON.stringify(payload[key]));
+    if (changedKeys.length > 0) {
+      await logActivity('UPDATE', 'settings', 'app_settings',
+        `تعديل إعدادات التطبيق | الحقول المتغيرة: ${changedKeys.join(', ')}`, null, 1);
+    }
+    return { success: true };
+  }, { immediate: true });
 }
 
 async function importLegacyData(jsonString) {
